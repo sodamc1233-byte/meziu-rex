@@ -11,6 +11,10 @@ const PORTABLE_ASSETS: Array<{publicPath: string; inlineKey: string; mime: strin
   {publicPath: 'assets/aistudio/image_d81caafc.png', inlineKey: './assets/aistudio/image_d81caafc.png', mime: 'image/png'},
   {publicPath: 'assets/aistudio/image_d53618c1.png', inlineKey: './assets/aistudio/image_d53618c1.png', mime: 'image/png'},
   {publicPath: 'assets/aistudio/image_96ebf6d7.png', inlineKey: './assets/aistudio/image_96ebf6d7.png', mime: 'image/png'},
+  {publicPath: 'assets/aistudio/image_cefdf98a.png', inlineKey: './assets/aistudio/image_cefdf98a.png', mime: 'image/png'},
+  {publicPath: 'assets/aistudio/image_c81d6925.png', inlineKey: './assets/aistudio/image_c81d6925.png', mime: 'image/png'},
+  {publicPath: 'assets/aistudio/image_6ae2b5ce.png', inlineKey: './assets/aistudio/image_6ae2b5ce.png', mime: 'image/png'},
+  {publicPath: 'assets/aistudio/image_06f8470a.png', inlineKey: './assets/aistudio/image_06f8470a.png', mime: 'image/png'},
   {publicPath: 'assets/aistudio/tiktok_video.mp4_9e7a66e8.mp3', inlineKey: './assets/aistudio/tiktok_video.mp4_9e7a66e8.mp3', mime: 'audio/mpeg'},
 ];
 

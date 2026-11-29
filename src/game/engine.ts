@@ -3,17 +3,47 @@ import { SoundEngine } from './audio';
 import {
   BOOK_X,
   BOOK_Y,
+  BOSS_DEFEAT_DURATION_SEC,
+  BOSS_DEFEAT_SLOW_TIMESCALE,
+  BOSS_HIT_DAMAGE_TO_PLAYER,
+  BOSS_INTRO_DURATION_SEC,
+  BOSS_LORE_QUOTE,
+  BOSS_MAX_HP,
+  BOSS_NAME,
+  BOSS_PROXIMITY_MUSIC_DIST,
   BRIDGE_END_X,
   BRIDGE_MAX_Y,
   BRIDGE_MIN_Y,
   BRIDGE_START_X,
   GATE_X,
   GATE_Y,
+  ITEM_MAGNET_ACCEL,
+  ITEM_MAGNET_RADIUS,
   ITEM_METADATA,
   LEFT_TREE_X,
   LEFT_TREE_Y,
+  LV2_BOOK_SPAWN_X,
+  LV2_BOOK_SPAWN_Y,
+  LV2_BOSS_SPAWN_X,
+  LV2_BOSS_SPAWN_Y,
+  LV2_EXIT_GATE_X,
+  LV2_EXIT_GATE_Y,
+  LV2_MAX_STEPS,
+  LV2_PLAYER_MAX_HP,
+  LV2_RETURN_PORTAL_X,
+  LV2_RETURN_PORTAL_Y,
+  LV2_ROAD_MAX_Y,
+  LV2_ROAD_MIN_Y,
+  LV2_START_X,
+  LV2_START_Y,
+  LV2_SWORD_SPAWN_X,
+  LV2_SWORD_SPAWN_Y,
+  LV2_WORLD_WIDTH,
   MAX_STEPS,
   NORMAL_GRAVITY,
+  PLAYER_KICK_COOLDOWN_SEC,
+  PLAYER_PUNCH_COOLDOWN_SEC,
+  PLAYER_TAILWHIP_COOLDOWN_SEC,
   PTERODACTYL_MAX_HP,
   PTERODACTYL_TELEGRAPH_SEC,
   REX_KICK_DAMAGE,
@@ -33,34 +63,56 @@ import {
   WORLD_HEIGHT,
   WORLD_WIDTH,
   addItemToInventory,
+  advanceBookPageLeft,
+  applyBossHit,
+  applyLaserHitToPalm,
   applyPlayerBite,
+  applyPlayerLevel2Damage,
   applyPterodactylDamage,
-  calculateSteps,
+  calculateLevelSteps,
+  canTriggerPrimaryAttack,
   canUnlockGate,
   checkHitboxOverlap,
   clamp,
-  clampRoadPosition,
+  clampLevelRoadPosition,
+  computeMagnetPull,
+  dropInventorySlot,
   evaluatePterodactylAttackHit,
   isOverAbyss,
+  pickBoulderCount,
   pickPterodactylAttackPattern,
-  processKickCombo,
   removeItemFromInventory,
+  resolveCoverObstacleCollision,
+  resolveKickOrTailWhipCooldown,
+  resolveLaserBeamImpact,
+  resolveSlashDirection,
+  retreatBookPageRight,
   rollPterodactylAggro,
+  type LaserCoverTarget,
 } from './rules';
 import type {
+  ActionType,
+  BossEntity,
+  BossLaserState,
+  BossRock,
   CloudEntity,
   DialogueState,
   GameState,
+  GateAnimPhase,
   HudSnapshot,
   ItemId,
+  LevelId,
+  Lv2CoverObstacle,
   Particle,
   PterodactylEntity,
+  SlashDirection,
   WorldItem,
+  WorldSword,
 } from './types';
 
 type HatchPhase = 'idle_egg' | 'wobble' | 'pop' | 'fading' | 'done';
 
-const PARTICLE_POOL_SIZE = 240;
+const PARTICLE_POOL_SIZE = 280;
 
 export class MeziuGameEngine {
   private canvas: HTMLCanvasElement;
@@ -73,12 +125,14 @@ export class MeziuGameEngine {
   private lastTimestamp = 0;
   private destroyed = false;
 
-  // Game State Machine
+  // Game State Machine & Level Tracking
   private state: GameState = 'title';
+  private currentLevel: LevelId = 1;
   private elapsedSec = 0;
   private bestTimeSec: number | null = null;
   private respawnCountdown = 0;
   private deathReason: string | null = null;
+  private portalCooldown = 0;
 
   // Player state
   private px = START_X;
@@ -95,19 +149,71 @@ export class MeziuGameEngine {
   private coyoteTimer = 0;
   private jumpBufferTimer = 0;
 
-  // Combat, Bites & Wing Buff (no visible HP bar)
+  // Combat, Level 2 HP, Sword & Wing Buff
   private actionTimer = 0;
-  private currentAction: 'none' | 'punch' | 'kick' | 'tailwhip' = 'none';
+  private actionDuration = 0.24;
+  private currentAction: ActionType = 'idle';
   private spinAngle = 0;
   private kickCount = 0;
   private lastKickTime = -10;
   private simTime = 0;
+  private punchCooldownTimer = 0;
+  private kickCooldownTimer = 0;
+  private tailWhipCooldownTimer = 0;
+  private magnetSfxCooldown = 0;
   private playerBitesTaken = 0;
+  private playerHp = LV2_PLAYER_MAX_HP;
   private invulnTimer = 0;
   private wingBuffTimer = 0;
   private airFlapsRemaining = 0;
   private pteroDefeatedCount = 0;
   private nextPteroId = 1;
+
+  // Level 2 Bone Sword & Boss State
+  private hasSword = false;
+  private worldSword: WorldSword = {
+    active: false,
+    level: 2,
+    x: LV2_SWORD_SPAWN_X,
+    y: LV2_SWORD_SPAWN_Y,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    rotation: 0,
+    vr: 0,
+    state: 'dropped',
+    pickupDelay: 0,
+    didThrownHit: false,
+  };
+  private lv2Initialized = false;
+  private boss: BossEntity | null = null;
+  private bossRocks: BossRock[] = [];
+  private nextRockId = 1;
+  private bossLaser: BossLaserState = {
+    active: false,
+    charging: false,
+    firing: false,
+    originX: 0,
+    originY: 0,
+    dir: -1,
+    hitX: null,
+    targetY: LV2_BOSS_SPAWN_Y,
+    timer: 0,
+    hasHitPlayer: false,
+    appliedTargets: [],
+  };
+  private lv2CoverObstacles: Lv2CoverObstacle[] = [];
+  private lv2ExitGateOpenProgress = 0;
+  private bossDefeated = false;
+  private bossDefeatTimer = 0;
+  private bossDefeatAlpha = 1;
+  private bossIntroTimer = 0;
+  private bossIntroStage = -1;
+  private bossIntroCompleted = false;
+  private skipBossIntroRequested = false;
+  private lv2VictoryDelay = 0;
+  private loreQuote: string | null = null;
 
   // Eye tracking & blink
   private gazeX = 1;
@@ -126,21 +232,31 @@ export class MeziuGameEngine {
   private eggAlpha = 1;
   private eggCrackLevel = 0;
 
-  // World puzzle state
+  // World puzzle, Inventory & Book Reader state
   private leftTreeHits = 0;
   private leftTreeLooted = false;
   private leftTreeShake = 0;
   private rightTreeShake = 0;
   private gateUnlocked = false;
+  private gateAnimPhase: GateAnimPhase = 'locked';
+  private gateAnimTimer = 0;
   private gateOpenProgress = 0;
   private gateShake = 0;
-  private victoryDelayTimer = 0;
+  private lv1GateTransitionTimer = 0;
   private inventory: ItemId[] = [];
+  private selectedSlot: number | null = null;
   private worldItems: WorldItem[] = [];
+  private bookReaderOpen = false;
+  private bookPage: 1 | 2 | 3 = 1;
 
-  // Camera & Juice
+  // Camera & CameraShake.cs equivalent
   private camX = 0;
+  private camZoom = 1;
+  private camFocusY = WORLD_HEIGHT * 0.5;
   private trauma = 0;
+  private shakeTimer = 0;
+  private shakeDuration = 0;
+  private shakeMagnitude = 0;
   private hitstopTimer = 0;
   private hitFlashTimer = 0;
 
@@ -169,7 +285,11 @@ export class MeziuGameEngine {
   private dpr = 1;
   private resizeObserver: ResizeObserver | null = null;
   private lastHudPushTime = 0;
+  private needsPausedRender = true;
   private lastHudSignature = '';
+  private godRaySprite: HTMLCanvasElement | null = null;
+  private fogPuffSprite: HTMLCanvasElement | null = null;
+  private throttleTimeoutId = 0;
 
   constructor(canvas: HTMLCanvasElement, onHudChange: (hud: HudSnapshot) => void) {
     this.canvas = canvas;
@@ -208,6 +328,10 @@ export class MeziuGameEngine {
     this.rafId = requestAnimationFrame(this.loop);
   }
 
+  private getActiveWorldWidth(): number {
+    return this.currentLevel === 2 ? LV2_WORLD_WIDTH : WORLD_WIDTH;
+  }
+
   private initParticlePool(): void {
     this.particles = Array.from({ length: PARTICLE_POOL_SIZE }, () => ({
       active: false,
@@ -226,6 +350,12 @@ export class MeziuGameEngine {
     }));
   }
 
+  private clearParticles(): void {
+    for (const p of this.particles) {
+      p.active = false;
+    }
+  }
+
   private spawnParticle(opts: Partial<Particle> & { x: number; y: number; kind: Particle['kind'] }): void {
     const p = this.particles[this.particleCursor];
     this.particleCursor = (this.particleCursor + 1) % PARTICLE_POOL_SIZE;
@@ -242,6 +372,18 @@ export class MeziuGameEngine {
     p.rot = opts.rot ?? 0;
     p.vrot = opts.vrot ?? 0;
     p.color = opts.color ?? '#c8ceb8';
+  }
+
+  // CameraShake.cs equivalent: smooth decaying shake & hitstop
+  public shake(duration: number, magnitude: number): void {
+    this.shakeDuration = Math.max(0.05, duration);
+    this.shakeTimer = this.shakeDuration;
+    this.shakeMagnitude = Math.max(this.shakeMagnitude, magnitude);
+    this.trauma = Math.min(1, this.trauma + magnitude * 1.15);
+  }
+
+  public triggerHitStop(freezeDuration = 0.06): void {
+    this.hitstopTimer = Math.max(this.hitstopTimer, freezeDuration);
   }
 
   private createPterodactyl(opts: {
@@ -291,7 +433,8 @@ export class MeziuGameEngine {
       { x: 690, y: 125, scale: 0.72, speed: 7, variant: 1, alpha: 0.6 },
       { x: 1210, y: 74, scale: 1.05, speed: 12, variant: 2, alpha: 0.68 },
       { x: 1760, y: 132, scale: 0.82, speed: 8.5, variant: 3, alpha: 0.62 },
-      { x: 2150, y: 95, scale: 0.75, speed: 9.5, variant: 4, alpha: 0.58 },
+      { x: 2480, y: 95, scale: 0.88, speed: 9.5, variant: 4, alpha: 0.58 },
+      { x: 3150, y: 118, scale: 0.78, speed: 8.0, variant: 1, alpha: 0.6 },
     ];
 
     this.pterodactyls = [
@@ -355,6 +498,7 @@ export class MeziuGameEngine {
     this.viewH = h;
     this.canvas.width = Math.round(w * this.dpr);
     this.canvas.height = Math.round(h * this.dpr);
+    this.needsPausedRender = true;
   };
 
   private handleGlobalFirstGesture = (): void => {
@@ -411,6 +555,20 @@ export class MeziuGameEngine {
       return;
     }
 
+    // Book Reader modal key controls
+    if (this.bookReaderOpen) {
+      if (!e.repeat) {
+        if (code === 'ArrowLeft' || code === 'KeyA') {
+          this.turnBookLeft();
+        } else if (code === 'ArrowRight' || code === 'KeyD') {
+          this.turnBookRight();
+        } else if (code === 'KeyE' || code === 'Escape') {
+          this.closeBookReader();
+        }
+      }
+      return;
+    }
+
     if (code === 'Escape' || code === 'KeyP') {
       if (!e.repeat) {
         if (this.state === 'playing') this.pauseGame();
@@ -434,6 +592,7 @@ export class MeziuGameEngine {
     }
 
     this.sound.unlock();
+    if (this.bossIntroTimer > 0 || this.bossDefeatTimer > 0) return;
 
     const wasHeld = this.heldKeys.has(code);
     this.heldKeys.add(code);
@@ -446,10 +605,16 @@ export class MeziuGameEngine {
         this.edgeTriggers.punch = true;
       } else if (code === 'KeyK') {
         this.edgeTriggers.kick = true;
+      } else if (code === 'KeyG') {
+        this.throwSword();
+      } else if (code === 'KeyE') {
+        this.toggleBookReader();
+      } else if (code === 'KeyQ') {
+        this.dropSelectedOrFirstSlot();
       } else if (code === 'Digit1') {
-        this.inspectInventorySlot(0);
+        this.selectInventorySlot(0);
       } else if (code === 'Digit2') {
-        this.inspectInventorySlot(1);
+        this.selectInventorySlot(1);
       }
     }
   };
@@ -469,6 +634,7 @@ export class MeziuGameEngine {
 
   public triggerJump(pressed: boolean): void {
     this.sound.unlock();
+    if (this.bossIntroTimer > 0 || this.bossDefeatTimer > 0) return;
     if (pressed) {
       this.edgeTriggers.jump = true;
       this.jumpHeld = true;
@@ -477,21 +643,178 @@ export class MeziuGameEngine {
     }
   }
 
+  public setSkipBossIntro(skip: boolean): void {
+    this.skipBossIntroRequested = skip;
+  }
+
   public triggerPunch(): void {
     this.sound.unlock();
-    if (this.state === 'playing') this.edgeTriggers.punch = true;
+    if (this.state === 'playing' && this.bossIntroTimer <= 0 && this.bossDefeatTimer <= 0) {
+      this.edgeTriggers.punch = true;
+    }
   }
 
   public triggerKick(): void {
     this.sound.unlock();
-    if (this.state === 'playing') this.edgeTriggers.kick = true;
+    if (this.state === 'playing' && this.bossIntroTimer <= 0 && this.bossDefeatTimer <= 0) {
+      this.edgeTriggers.kick = true;
+    }
   }
 
-  public inspectInventorySlot(slotIdx: number): void {
+  public throwSword(): void {
+    this.sound.unlock();
+    if (this.state !== 'playing' || !this.hasSword || this.bossIntroTimer > 0 || this.bossDefeatTimer > 0) return;
+    this.hasSword = false;
+    this.inventory = removeItemFromInventory(this.inventory, 'sword');
+    if (this.selectedSlot !== null && !this.inventory[this.selectedSlot]) {
+      this.selectedSlot = this.inventory.length > 0 ? 0 : null;
+    }
+    const dir = this.facingRight ? 1 : -1;
+    this.worldSword = {
+      active: true,
+      level: this.currentLevel,
+      x: this.px + dir * 24,
+      y: this.py,
+      z: 34 + this.pz,
+      vx: dir * 560,
+      vy: 0,
+      vz: 145,
+      rotation: 0,
+      vr: dir * 18,
+      state: 'thrown_air',
+      pickupDelay: 0.55,
+      didThrownHit: false,
+    };
+    this.sound.playSwordThrow();
+    this.showDialogue('Meziu Rex', 'Ném Kiếm Xương!', 1.5);
+    this.pushHud(true);
+  }
+
+  public selectInventorySlot(slotIdx: number): void {
     const item = this.inventory[slotIdx];
-    if (!item) return;
+    if (!item) {
+      this.selectedSlot = null;
+      this.pushHud(true);
+      return;
+    }
+    this.selectedSlot = slotIdx;
     const meta = ITEM_METADATA[item];
-    this.showDialogue('Túi đồ', `${meta.label}: ${meta.desc}`, 2.8);
+    const extra = item === 'book' ? ' · Nhấn [E] để đọc, ấn 2 lần để thả.' : ' · Ấn 2 lần hoặc [Q] để thả ra đất.';
+    this.showDialogue('Túi đồ', `${meta.label}: ${meta.desc}${extra}`, 3.0);
+    this.pushHud(true);
+  }
+
+  public dropInventorySlotAtPlayer(slotIdx: number): void {
+    this.sound.unlock();
+    if (this.state !== 'playing') return;
+    const res = dropInventorySlot(this.inventory, slotIdx);
+    if (!res.droppedItem) return;
+
+    this.inventory = res.nextSlots;
+    if (this.selectedSlot !== null) {
+      this.selectedSlot = this.inventory.length > 0 ? Math.min(this.selectedSlot, this.inventory.length - 1) : null;
+    }
+    if (res.droppedItem === 'book' && this.bookReaderOpen) {
+      this.bookReaderOpen = false;
+    }
+
+    const dir = this.facingRight ? 1 : -1;
+    const clampedPos = clampLevelRoadPosition(this.px + dir * 32, this.py, this.currentLevel, false);
+
+    if (res.droppedItem === 'sword') {
+      this.hasSword = false;
+      this.worldSword = {
+        active: true,
+        level: this.currentLevel,
+        x: clampedPos.x,
+        y: clampedPos.y,
+        z: 36,
+        vx: dir * 155,
+        vy: 0,
+        vz: 145,
+        rotation: 0,
+        vr: dir * 12,
+        state: 'thrown_air',
+        pickupDelay: 1.55,
+        didThrownHit: true,
+      };
+      this.sound.playItemDrop('sword');
+      this.showDialogue('Thả vật phẩm', `Đã thả Kiếm Xương Cổ xuống Màn ${this.currentLevel}.`, 2.2);
+      this.pushHud(true);
+      return;
+    }
+
+    this.worldItems.push({
+      id: res.droppedItem,
+      name: ITEM_METADATA[res.droppedItem].label,
+      level: this.currentLevel,
+      x: clampedPos.x,
+      y: clampedPos.y,
+      z: 36,
+      vx: dir * 65,
+      vy: 0,
+      vz: 130,
+      rotation: 0,
+      vr: dir * 6,
+      bounces: 0,
+      collected: false,
+      spawnTime: this.simTime,
+      pickupDelay: 1.35, // prevents immediate re-grab right after dropping
+    });
+
+    this.sound.playItemDrop(res.droppedItem);
+    this.showDialogue('Thả vật phẩm', `Đã thả ${ITEM_METADATA[res.droppedItem].label} xuống Màn ${this.currentLevel}.`, 2.2);
+    this.pushHud(true);
+  }
+
+  public dropSelectedOrFirstSlot(): void {
+    if (this.inventory.length === 0) return;
+    const idx = this.selectedSlot !== null && this.inventory[this.selectedSlot] ? this.selectedSlot : 0;
+    this.dropInventorySlotAtPlayer(idx);
+  }
+
+  public toggleBookReader(): void {
+    this.sound.unlock();
+    if (!this.inventory.includes('book')) {
+      this.showDialogue('Cuốn sách cổ', 'Hãy nhặt Cuốn sách cổ vào Túi đồ trước khi đọc!', 2.4);
+      return;
+    }
+    if (this.bookReaderOpen) {
+      this.closeBookReader();
+    } else {
+      this.clearInputs();
+      this.bookReaderOpen = true;
+      this.bookPage = 1;
+      this.sound.playPageFlip();
+      this.pushHud(true);
+    }
+  }
+
+  public closeBookReader(): void {
+    if (!this.bookReaderOpen) return;
+    this.bookReaderOpen = false;
+    this.sound.playPageFlip();
+    this.pushHud(true);
+  }
+
+  public turnBookLeft(): void {
+    if (!this.bookReaderOpen) return;
+    const next = advanceBookPageLeft(this.bookPage);
+    if (next !== this.bookPage) {
+      this.bookPage = next;
+      this.sound.playPageFlip();
+      this.pushHud(true);
+    }
+  }
+
+  public turnBookRight(): void {
+    if (!this.bookReaderOpen) return;
+    const prev = retreatBookPageRight(this.bookPage);
+    if (prev !== this.bookPage) {
+      this.bookPage = prev;
+      this.sound.playPageFlip();
+      this.pushHud(true);
+    }
   }
 
   public toggleMute(): void {
@@ -519,11 +842,37 @@ export class MeziuGameEngine {
       document.activeElement.blur();
     }
     this.sound.stopTitleMusic();
-    this.resetWorldState(true);
-    this.state = 'playing';
-    this.syncBodyState();
-    this.sound.startMusic();
-    this.pushHud(true);
+    if (this.currentLevel === 2) {
+      // Restart Level 2 cleanly: resets cover palms, boss, & sword
+      this.lv2Initialized = false;
+      this.boss = null;
+      this.bossRocks = [];
+      this.lv2CoverObstacles = [];
+      this.lv2ExitGateOpenProgress = 0;
+      this.bossDefeated = false;
+      this.bossDefeatTimer = 0;
+      this.bossDefeatAlpha = 1;
+      this.bossIntroCompleted = false;
+      this.bossIntroTimer = 0;
+      this.bossIntroStage = -1;
+      this.lv2VictoryDelay = 0;
+      this.loreQuote = null;
+      this.inventory = removeItemFromInventory(this.inventory, 'sword');
+      this.hasSword = false;
+      this.worldItems = this.worldItems.filter((it) => it.level !== 2);
+      this.enterLevel2(true);
+    } else {
+      this.resetWorldState(true);
+      this.state = 'playing';
+      this.syncBodyState();
+      this.sound.startMusic();
+      this.pushHud(true);
+    }
+  }
+
+  public enterLevel2FromModal(): void {
+    this.sound.unlock();
+    this.enterLevel2(true);
   }
 
   public respawnAtEgg(): void {
@@ -532,6 +881,48 @@ export class MeziuGameEngine {
       document.activeElement.blur();
     }
     this.sound.stopTitleMusic();
+
+    if (this.currentLevel === 2) {
+      this.px = LV2_START_X;
+      this.py = LV2_START_Y;
+      this.pz = 0;
+      this.vz = 0;
+      this.vx = 0;
+      this.vy = 0;
+      this.facingRight = true;
+      this.fallVy = 0;
+      this.fallRot = 0;
+      this.fallAlpha = 1;
+      this.deathReason = null;
+      this.respawnCountdown = 0;
+      this.actionTimer = 0;
+      this.currentAction = 'idle';
+      this.punchCooldownTimer = 0;
+      this.kickCooldownTimer = 0;
+      this.tailWhipCooldownTimer = 0;
+      this.bossIntroTimer = 0;
+      this.bossIntroStage = -1;
+      this.camZoom = 1;
+      this.camFocusY = WORLD_HEIGHT * 0.5;
+      this.playerHp = LV2_PLAYER_MAX_HP;
+      this.invulnTimer = 1.4;
+      this.portalCooldown = 1.2;
+      this.bossRocks = [];
+      this.bossLaser.active = false;
+      if (this.boss && this.boss.phase !== 'defeated') {
+        this.boss.x = Math.max(this.boss.x, LV2_BOSS_SPAWN_X - 120);
+        this.boss.state = 'roar';
+        this.boss.stateTimer = 0;
+        this.boss.stateDuration = 1.0;
+      }
+      this.state = 'playing';
+      this.syncBodyState();
+      this.sound.startMusic();
+      this.showDialogue('Meziu Rex', 'Hồi phục 10 máu! Hãy cẩn thận chiêu động đất và đá rơi của Giáp Sắt 1.3!', 3.2);
+      this.pushHud(true);
+      return;
+    }
+
     this.px = START_X;
     this.py = START_Y;
     this.pz = 0;
@@ -545,14 +936,13 @@ export class MeziuGameEngine {
     this.deathReason = null;
     this.respawnCountdown = 0;
     this.actionTimer = 0;
-    this.currentAction = 'none';
+    this.currentAction = 'idle';
     this.playerBitesTaken = 0;
     this.invulnTimer = 1.0;
     this.wingBuffTimer = 0;
     this.airFlapsRemaining = 0;
     this.squashX = 0.85;
     this.squashY = 1.18;
-    // Reset any actively diving pterodactyls back to safe patrol on respawn
     for (const p of this.pterodactyls) {
       if (!p.isSilhouette && p.phase !== 'cruise') {
         p.phase = 'cruise';
@@ -570,7 +960,9 @@ export class MeziuGameEngine {
   public pauseGame(): void {
     if (this.state !== 'playing') return;
     this.clearInputs();
+    this.bookReaderOpen = false;
     this.state = 'paused';
+    this.needsPausedRender = true;
     this.sound.stopMusic();
     this.syncBodyState();
     this.pushHud(true);
@@ -581,6 +973,7 @@ export class MeziuGameEngine {
     this.clearInputs();
     this.sound.stopTitleMusic();
     this.state = 'playing';
+    this.needsPausedRender = true;
     this.sound.startMusic();
     this.syncBodyState();
     this.pushHud(true);
@@ -596,8 +989,30 @@ export class MeziuGameEngine {
     this.pushHud(true);
   }
 
+  private spawnLevel1BookIfNeeded(): void {
+    this.worldItems.push({
+      id: 'book',
+      name: ITEM_METADATA.book.label,
+      level: 1,
+      x: BOOK_X,
+      y: BOOK_Y,
+      z: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      rotation: 0,
+      vr: 0,
+      bounces: 0,
+      collected: false,
+      spawnTime: this.simTime - 1,
+      pickupDelay: 0,
+    });
+  }
+
   private resetWorldState(withHatchIntro: boolean): void {
     this.clearInputs();
+    this.clearParticles();
+    this.currentLevel = 1;
     this.px = START_X;
     this.py = START_Y;
     this.pz = 0;
@@ -613,32 +1028,66 @@ export class MeziuGameEngine {
     this.elapsedSec = 0;
     this.respawnCountdown = 0;
     this.deathReason = null;
+    this.portalCooldown = 0;
     this.actionTimer = 0;
-    this.currentAction = 'none';
+    this.currentAction = 'idle';
     this.spinAngle = 0;
     this.kickCount = 0;
     this.lastKickTime = -10;
+    this.punchCooldownTimer = 0;
+    this.kickCooldownTimer = 0;
+    this.tailWhipCooldownTimer = 0;
+    this.magnetSfxCooldown = 0;
     this.playerBitesTaken = 0;
+    this.playerHp = LV2_PLAYER_MAX_HP;
     this.invulnTimer = 0;
     this.wingBuffTimer = 0;
     this.airFlapsRemaining = 0;
     this.pteroDefeatedCount = 0;
+    this.hasSword = false;
+    this.lv2Initialized = false;
+    this.boss = null;
+    this.bossRocks = [];
+    this.lv2CoverObstacles = [];
+    this.lv2ExitGateOpenProgress = 0;
+    this.bossLaser.active = false;
+    this.bossDefeated = false;
+    this.bossDefeatTimer = 0;
+    this.bossDefeatAlpha = 1;
+    this.bossIntroTimer = 0;
+    this.bossIntroStage = -1;
+    this.bossIntroCompleted = false;
+    this.lv2VictoryDelay = 0;
+    this.loreQuote = null;
+    this.worldSword.active = false;
+
     this.leftTreeHits = 0;
     this.leftTreeLooted = false;
     this.leftTreeShake = 0;
     this.rightTreeShake = 0;
     this.gateUnlocked = false;
+    this.gateAnimPhase = 'locked';
+    this.gateAnimTimer = 0;
     this.gateOpenProgress = 0;
     this.gateShake = 0;
-    this.victoryDelayTimer = 0;
+    this.lv1GateTransitionTimer = 0;
     this.inventory = [];
+    this.selectedSlot = null;
     this.worldItems = [];
+    this.spawnLevel1BookIfNeeded();
+    this.bookReaderOpen = false;
+    this.bookPage = 1;
     this.dialogue = null;
     this.hintPrompt = null;
     this.trauma = 0;
+    this.shakeTimer = 0;
+    this.shakeDuration = 0;
+    this.shakeMagnitude = 0;
     this.hitstopTimer = 0;
     this.hitFlashTimer = 0;
     this.camX = 0;
+    this.camZoom = 1;
+    this.camFocusY = WORLD_HEIGHT * 0.5;
     this.initAmbientEntities();
 
     if (withHatchIntro) {
@@ -653,6 +1102,233 @@ export class MeziuGameEngine {
       this.eggAlpha = 1;
       this.eggCrackLevel = 0;
     }
+  }
+
+  private initLv2CoverObstacles(): void {
+    // Only standing coconut palms (no bushes) positioned cleanly along Level 2 cliff road (y: 428..508)
+    this.lv2CoverObstacles = [
+      {
+        id: 'palm-1',
+        kind: 'palm',
+        x: 610,
+        y: 462,
+        variant: 0,
+        laserHits: 0,
+        status: 'standing',
+        fallDir: 1,
+        fallAngle: 0,
+        fallVel: 0,
+        fallAlpha: 1,
+        didThud: false,
+        scorchTimer: 0,
+        permanentFloorScorch: false,
+      },
+      {
+        id: 'palm-2',
+        kind: 'palm',
+        x: 920,
+        y: 486,
+        variant: 1,
+        laserHits: 0,
+        status: 'standing',
+        fallDir: 1,
+        fallAngle: 0,
+        fallVel: 0,
+        fallAlpha: 1,
+        didThud: false,
+        scorchTimer: 0,
+        permanentFloorScorch: false,
+      },
+      {
+        id: 'palm-3',
+        kind: 'palm',
+        x: 1215,
+        y: 454,
+        variant: 0,
+        laserHits: 0,
+        status: 'standing',
+        fallDir: 1,
+        fallAngle: 0,
+        fallVel: 0,
+        fallAlpha: 1,
+        didThud: false,
+        scorchTimer: 0,
+        permanentFloorScorch: false,
+      },
+      {
+        id: 'palm-4',
+        kind: 'palm',
+        x: 1730,
+        y: 478,
+        variant: 1,
+        laserHits: 0,
+        status: 'standing',
+        fallDir: 1,
+        fallAngle: 0,
+        fallVel: 0,
+        fallAlpha: 1,
+        didThud: false,
+        scorchTimer: 0,
+        permanentFloorScorch: false,
+      },
+    ];
+  }
+
+  public enterLevel2(resetHp = true): void {
+    this.sound.unlock();
+    this.sound.stopTitleMusic();
+    this.clearParticles();
+    this.currentLevel = 2;
+    this.hatchPhase = 'done';
+    this.eggAlpha = 0;
+    this.lv1GateTransitionTimer = 0;
+    this.px = LV2_START_X;
+    this.py = LV2_START_Y;
+    this.pz = 0;
+    this.vz = 0;
+    this.vx = 0;
+    this.vy = 0;
+    this.facingRight = true;
+    this.fallVy = 0;
+    this.fallRot = 0;
+    this.fallAlpha = 1;
+    this.deathReason = null;
+    this.portalCooldown = 1.25;
+    this.actionTimer = 0;
+    this.currentAction = 'idle';
+    this.punchCooldownTimer = 0;
+    this.kickCooldownTimer = 0;
+    this.tailWhipCooldownTimer = 0;
+    if (resetHp) {
+      this.playerHp = LV2_PLAYER_MAX_HP;
+    }
+    this.invulnTimer = 1.0;
+    this.camX = 0;
+    this.camZoom = 1;
+    this.camFocusY = WORLD_HEIGHT * 0.5;
+    this.hasSword = this.inventory.includes('sword');
+
+    if (!this.lv2Initialized) {
+      this.lv2Initialized = true;
+      this.initLv2CoverObstacles();
+      this.worldSword = {
+        active: !this.hasSword,
+        level: 2,
+        x: LV2_SWORD_SPAWN_X,
+        y: LV2_SWORD_SPAWN_Y,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        rotation: 1.36,
+        vr: 0,
+        state: 'dropped',
+        pickupDelay: 0.25,
+        didThrownHit: false,
+      };
+
+      const hasBookInBagOrLv2 =
+        this.inventory.includes('book') ||
+        this.worldItems.some((it) => !it.collected && it.level === 2 && it.id === 'book');
+      if (!hasBookInBagOrLv2) {
+        this.worldItems.push({
+          id: 'book',
+          name: ITEM_METADATA.book.label,
+          level: 2,
+          x: LV2_BOOK_SPAWN_X,
+          y: LV2_BOOK_SPAWN_Y,
+          z: 0,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          rotation: 0,
+          vr: 0,
+          bounces: 0,
+          collected: false,
+          spawnTime: this.simTime,
+          pickupDelay: 0.2,
+        });
+      }
+    }
+
+    if (!this.boss) {
+      this.boss = {
+        name: BOSS_NAME,
+        x: LV2_BOSS_SPAWN_X,
+        y: LV2_BOSS_SPAWN_Y,
+        vx: 0,
+        vy: 0,
+        facingRight: false,
+        hp: BOSS_MAX_HP,
+        maxHp: BOSS_MAX_HP,
+        phase: 'primal',
+        state: 'roar',
+        stateTimer: 0,
+        stateDuration: 1.35,
+        didAttackHit: false,
+        didSpawnRocks: false,
+        hitFlashTimer: 0,
+        stepDustAcc: 0,
+        animTime: 0,
+        transformStage: 0,
+      };
+    }
+
+    const shouldPlayBossIntro =
+      this.boss &&
+      this.boss.phase !== 'defeated' &&
+      !this.bossIntroCompleted &&
+      !this.skipBossIntroRequested;
+
+    if (shouldPlayBossIntro) {
+      this.bossIntroTimer = BOSS_INTRO_DURATION_SEC;
+      this.bossIntroStage = -1;
+      this.clearInputs();
+      this.edgeTriggers = { jump: false, punch: false, kick: false };
+      const viewWorldW = WORLD_HEIGHT * (this.viewW / this.viewH);
+      this.camX = clamp(this.boss.x - viewWorldW * 0.5, 0, Math.max(0, LV2_WORLD_WIDTH - viewWorldW));
+      this.camZoom = 1.48;
+      this.camFocusY = this.boss.y - 112;
+      this.sound.setMusicIntensity('boss_intro');
+    } else if (this.boss && this.boss.phase !== 'defeated') {
+      this.bossIntroTimer = 0;
+      this.bossIntroStage = -1;
+      this.sound.playBossRoar(this.boss.phase === 'cyber', false);
+      this.shake(0.45, 0.28);
+      this.showDialogue('Cảnh báo Boss!', `${BOSS_NAME} sẵn sàng nghênh chiến! Hãy nhặt Kiếm Xương phía trước!`, 3.4);
+    } else {
+      this.bossIntroTimer = 0;
+      this.bossIntroStage = -1;
+      this.showDialogue('Level 2', 'Quay lại chiến trường cũ. Đi sang phải hoặc mở cổng cổ nếu muốn.', 2.8);
+    }
+
+    this.state = 'playing';
+    this.syncBodyState();
+    this.sound.startMusic();
+    this.pushHud(true);
+  }
+
+  public returnToLevel1(): void {
+    this.clearParticles();
+    this.currentLevel = 1;
+    this.px = GATE_X - 75;
+    this.py = GATE_Y;
+    this.pz = 0;
+    this.vz = 0;
+    this.vx = 0;
+    this.vy = 0;
+    this.facingRight = false;
+    this.portalCooldown = 1.25;
+    this.bossRocks = [];
+    this.bossLaser.active = false;
+    this.bossIntroTimer = 0;
+    this.bossIntroStage = -1;
+    this.camZoom = 1;
+    this.camFocusY = WORLD_HEIGHT * 0.5;
+    this.sound.setMusicIntensity('explore');
+    this.camX = Math.max(0, WORLD_WIDTH - WORLD_HEIGHT * (this.viewW / this.viewH));
+    this.showDialogue('Meziu Rex', 'Đã quay về Level 1! Có thể dùng hoặc thả vật phẩm rồi bước qua cổng để về Level 2.', 3.4);
+    this.pushHud(true);
   }
 
   private syncBodyState(): void {
@@ -682,36 +1358,53 @@ export class MeziuGameEngine {
     this.lastTimestamp = timestamp;
     const dt = Math.min(Math.max(rawDt, 0), 0.05);
 
+    const t0 = performance.now();
     this.update(dt);
-    this.render();
 
-    this.rafId = requestAnimationFrame(this.loop);
+    const isPausedIdle = (this.state === 'paused' || this.bookReaderOpen) && this.assets !== null;
+    if (!isPausedIdle || this.needsPausedRender) {
+      this.render();
+      this.needsPausedRender = !isPausedIdle;
+    }
+    const costMs = performance.now() - t0;
+
+    if (costMs > 12) {
+      const yieldMs = Math.min(55, Math.max(28, Math.ceil(costMs * 1.5)));
+      this.throttleTimeoutId = window.setTimeout(() => {
+        if (!this.destroyed) {
+          this.rafId = requestAnimationFrame(this.loop);
+        }
+      }, yieldMs);
+    } else {
+      this.rafId = requestAnimationFrame(this.loop);
+    }
   };
 
   private update(dt: number): void {
     this.simTime += dt;
 
-    // Ambient clouds, distant smoke, and pterodactyls always animate even on title screen!
     if (this.state !== 'paused') {
       this.updateAmbientWorld(dt);
       this.updateParticles(dt);
     }
 
-    // Decay trauma & hit flash in real time
+    // CameraShake decay in unscaled real time
     this.trauma = Math.max(0, this.trauma - dt * 1.85);
+    if (this.shakeTimer > 0) {
+      this.shakeTimer = Math.max(0, this.shakeTimer - dt);
+      if (this.shakeTimer <= 0) this.shakeMagnitude = 0;
+    }
     this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
 
     if (this.state === 'title') {
-      // Gentle atmospheric title pan framing the mysterious egg & ruined dishes
       const pan = Math.sin(this.simTime * 0.25) * 20 + 20;
       this.camX = pan;
       return;
     }
 
-    if (this.state === 'paused') return;
+    if (this.state === 'paused' || this.bookReaderOpen) return;
 
     if (this.state === 'gameover') {
-      // Falling animation continues briefly in gameover
       if (this.fallAlpha > 0) {
         this.fallVy += 1100 * dt;
         this.py += this.fallVy * dt;
@@ -735,18 +1428,27 @@ export class MeziuGameEngine {
       return;
     }
 
-    // Hitstop pauses simulation physics briefly for meaty impact feel
+    // Hitstop pauses gameplay simulation briefly for crunchy impact feedback
     if (this.hitstopTimer > 0) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
       return;
     }
 
     this.elapsedSec += dt;
+    if (this.portalCooldown > 0) {
+      this.portalCooldown = Math.max(0, this.portalCooldown - dt);
+    }
 
-    // Update intro egg hatching & fading sequence
-    this.updateEggHatch(dt);
+    // Player skill cooldown timers tick down continuously during gameplay
+    this.punchCooldownTimer = Math.max(0, this.punchCooldownTimer - dt);
+    this.kickCooldownTimer = Math.max(0, this.kickCooldownTimer - dt);
+    this.tailWhipCooldownTimer = Math.max(0, this.tailWhipCooldownTimer - dt);
+    this.magnetSfxCooldown = Math.max(0, this.magnetSfxCooldown - dt);
 
-    // Update wing buff & invulnerability timers
+    if (this.currentLevel === 1) {
+      this.updateEggHatch(dt);
+    }
+
     if (this.invulnTimer > 0) {
       this.invulnTimer = Math.max(0, this.invulnTimer - dt);
     }
@@ -768,7 +1470,6 @@ export class MeziuGameEngine {
       }
     }
 
-    // Update dialogue timer
     if (this.dialogue) {
       this.dialogue.timer -= dt;
       if (this.dialogue.timer <= 0) {
@@ -776,51 +1477,244 @@ export class MeziuGameEngine {
       }
     }
 
-    // Update tree & gate shake decay
     this.leftTreeShake = Math.max(0, this.leftTreeShake - dt * 2.5);
     this.rightTreeShake = Math.max(0, this.rightTreeShake - dt * 2.5);
     this.gateShake = Math.max(0, this.gateShake - dt * 3.0);
 
-    // If gate is unlocking, animate door opening and trigger victory
-    if (this.gateUnlocked) {
-      this.gateOpenProgress = Math.min(1, this.gateOpenProgress + dt * 1.2);
-      this.victoryDelayTimer -= dt;
-      if (Math.random() < 0.45) {
-        this.spawnParticle({
-          kind: 'sparkle',
-          x: GATE_X + (Math.random() - 0.5) * 70,
-          y: GATE_Y - 50 - Math.random() * 80,
-          vx: (Math.random() - 0.5) * 40,
-          vy: -30 - Math.random() * 60,
-          size: 4 + Math.random() * 4,
-          maxLife: 0.9,
-          color: '#fde68a',
-        });
-      }
-      if (this.victoryDelayTimer <= 0) {
-        this.completeLevel1();
-        return;
+    // Level 1 Key-Insert, Key-Turn & Radiant Light Portal Activation (stationary archway)
+    if (this.currentLevel === 1 && this.gateUnlocked && this.gateAnimPhase !== 'open') {
+      this.gateAnimTimer += dt;
+      if (this.gateAnimPhase === 'key_insert' && this.gateAnimTimer >= 0.34) {
+        this.gateAnimPhase = 'key_turn';
+        this.gateAnimTimer = 0;
+        this.sound.playKeyTurn();
+      } else if (this.gateAnimPhase === 'key_turn' && this.gateAnimTimer >= 0.56) {
+        this.gateAnimPhase = 'opening';
+        this.gateAnimTimer = 0;
+        this.sound.playGateDoorOpen();
+        this.shake(0.28, 0.18);
+      } else if (this.gateAnimPhase === 'opening') {
+        this.gateOpenProgress = Math.min(1, this.gateAnimTimer / 0.72);
+        if (Math.random() < 0.45) {
+          this.spawnParticle({
+            kind: 'sparkle',
+            x: 2167 + (Math.random() - 0.5) * 64,
+            y: 460 + (Math.random() - 0.5) * 90,
+            vx: (Math.random() - 0.5) * 36,
+            vy: -32 - Math.random() * 55,
+            size: 4 + Math.random() * 3.5,
+            maxLife: 0.85,
+            color: '#fde68a',
+          });
+        }
+        if (this.gateAnimTimer >= 0.75) {
+          this.gateAnimPhase = 'open';
+          this.gateOpenProgress = 1;
+          this.lv1GateTransitionTimer = 0;
+          this.showDialogue('Cửa Hầm Cổ Đại', 'Cổng đá đã thông lối sang Level 2! Hãy bước qua tia sáng để tiến vào!', 3.6);
+          this.pushHud(true);
+        }
       }
     }
 
-    // Update player only once egg has popped open (at 0.72s)
-    if (this.hatchPhase !== 'wobble' && !this.gateUnlocked) {
+    // Level 2 15-second Slow-Motion Boss Defeat Sequence (controls locked while Boss groans & fades)
+    if (this.currentLevel === 2 && this.bossDefeatTimer > 0) {
+      this.bossDefeatTimer = Math.max(0, this.bossDefeatTimer - dt);
+      this.bossDefeatAlpha = clamp(this.bossDefeatTimer / BOSS_DEFEAT_DURATION_SEC, 0, 1);
+      const slowDt = dt * BOSS_DEFEAT_SLOW_TIMESCALE;
+
+      this.vx = 0;
+      this.vy = 0;
+      this.edgeTriggers = { jump: false, punch: false, kick: false };
+      this.clearInputs();
+
+      if (this.boss && Math.random() < 0.38) {
+        this.spawnParticle({
+          kind: 'sparkle',
+          x: this.boss.x + (Math.random() - 0.5) * 110,
+          y: this.boss.y - 30 - Math.random() * 75,
+          vx: (Math.random() - 0.5) * 55,
+          vy: -28 - Math.random() * 45,
+          size: 4 + Math.random() * 4,
+          maxLife: 1.4,
+          color: Math.random() > 0.4 ? '#fca5a5' : '#fde047',
+        });
+      }
+
+      this.updateLv2CoverObstacles(slowDt);
+      this.updateCamera(slowDt);
+      this.updateEyes(slowDt);
+      this.updateHintPrompt();
+
+      if (this.bossDefeatTimer <= 0) {
+        this.bossDefeatAlpha = 0;
+        this.sound.playGateDoorOpen();
+        this.showDialogue('Meziu Rex', `${BOSS_LORE_QUOTE} Cánh cổng phía đông đang mở ra!`, 4.2);
+      }
+      this.pushHud(false);
+      return;
+    }
+
+    // Smoothly open Level 2 Exit Gate doors after Boss defeat
+    if (this.currentLevel === 2 && this.bossDefeated && this.bossDefeatTimer <= 0) {
+      this.lv2ExitGateOpenProgress = Math.min(1, this.lv2ExitGateOpenProgress + dt * 0.9);
+    }
+
+    // Level 2 25-second zoomed Boss Intro cutscene (player movement & attacks locked)
+    if (this.currentLevel === 2 && this.bossIntroTimer > 0 && this.boss && this.boss.phase !== 'defeated') {
+      this.updateBossIntro(dt);
+      this.updateCamera(dt);
+      this.updateEyes(dt);
+      this.updateHintPrompt();
+      this.pushHud(false);
+      return;
+    }
+
+    // Proximity-driven dramatic Boss combat music
+    if (this.currentLevel === 2 && this.boss && this.boss.phase !== 'defeated') {
+      const nearBoss = Math.abs(this.px - this.boss.x) <= BOSS_PROXIMITY_MUSIC_DIST;
+      this.sound.setMusicIntensity(nearBoss ? 'boss_combat' : 'explore');
+    } else {
+      this.sound.setMusicIntensity('explore');
+    }
+
+    // Update Player
+    if (this.hatchPhase !== 'wobble' && this.lv1GateTransitionTimer <= 0) {
       this.updatePlayer(dt);
     }
 
-    // Update world dropped items (Key & Lightbulb physics + pickup)
+    // Update World Items & Bone Sword
     this.updateWorldItems(dt);
+    this.updateWorldSword(dt);
 
-    // Update camera smoothly following Meziu Rex
+    // Update Level 2 Cover Obstacles, Boss, Rocks & Laser
+    if (this.currentLevel === 2) {
+      this.updateLv2CoverObstacles(dt);
+      this.updateBoss(dt);
+      this.updateBossRocks(dt);
+      this.updateBossLaser(dt);
+    }
+
     this.updateCamera(dt);
-
-    // Update eye gaze & blinking
     this.updateEyes(dt);
-
-    // Contextual hint prompt near landmarks
     this.updateHintPrompt();
-
     this.pushHud(false);
+  }
+
+  private updateBossIntro(dt: number): void {
+    const b = this.boss!;
+    this.bossIntroTimer = Math.max(0, this.bossIntroTimer - dt);
+    const elapsed = BOSS_INTRO_DURATION_SEC - this.bossIntroTimer;
+
+    // Lock player controls & keep Rex facing Boss
+    this.vx = 0;
+    this.vy = 0;
+    this.facingRight = true;
+    this.edgeTriggers.jump = false;
+    this.edgeTriggers.punch = false;
+    this.edgeTriggers.kick = false;
+    this.jumpBufferTimer = 0;
+
+    b.animTime += dt;
+    b.stateTimer += dt;
+    b.facingRight = false;
+    this.sound.setMusicIntensity('boss_intro');
+
+    // Stage choreography across the 25-second zoomed Boss roar showcase
+    const stage =
+      elapsed < 4.5 ? 0 : elapsed < 9.5 ? 1 : elapsed < 14.5 ? 2 : elapsed < 19.5 ? 3 : 4;
+
+    if (stage !== this.bossIntroStage) {
+      this.bossIntroStage = stage;
+      b.stateTimer = 0;
+
+      if (stage === 0) {
+        b.state = 'roar';
+        b.stateDuration = 4.5;
+        this.sound.playBossRoar(false, true);
+        this.shake(0.9, 0.34);
+        this.showDialogue(BOSS_NAME, 'GRÀOOOO!! Kẻ nào dám bước vào lãnh địa Giáp Sắt 1.3?!', 4.3);
+      } else if (stage === 1) {
+        b.state = 'walk';
+        b.stateDuration = 5.0;
+        this.sound.playBossFootstep();
+        this.shake(0.45, 0.2);
+        this.showDialogue(BOSS_NAME, 'Lớp giáp thép ngàn năm của ta đã ngửi thấy mùi xương thịt...', 4.5);
+      } else if (stage === 2) {
+        b.state = 'tail_smash';
+        b.stateDuration = 1.45;
+        this.sound.playEarthquakeSlam();
+        this.shake(0.85, 0.38);
+        this.spawnParticle({
+          kind: 'ring',
+          x: b.x - 45,
+          y: b.y + 4,
+          size: 32,
+          maxLife: 0.65,
+          color: '#fca5a5',
+        });
+        this.showDialogue(BOSS_NAME, 'ĐỊA CHẤN CHÙY ĐUÔI!! Đừng hòng đứng vững trước cơn thịnh nộ này!', 4.5);
+      } else if (stage === 3) {
+        b.state = 'roar';
+        b.stateDuration = 5.0;
+        this.sound.playBossRoar(false, true);
+        this.shake(0.95, 0.4);
+        this.showDialogue(BOSS_NAME, 'NGƯƠI KHÔNG ĐỦ TƯ CÁCH! HÔM NAY SẼ NGHIỀN NÁT MEZIU REX!', 4.5);
+      } else {
+        b.state = 'roar';
+        b.stateDuration = 5.5;
+        this.sound.playBossRoar(true, false);
+        this.shake(0.65, 0.28);
+        this.showDialogue(BOSS_NAME, 'Sẵn sàng đón nhận cơn ác mộng cuối cùng đi!!', 4.5);
+      }
+    }
+
+    // Periodic roar & stomp pulse during intro stages
+    if (stage === 1 && Math.floor(elapsed * 2.2) !== Math.floor((elapsed - dt) * 2.2)) {
+      b.x = clamp(b.x - 10, LV2_BOSS_SPAWN_X - 95, LV2_EXIT_GATE_X - 110);
+      this.sound.playBossFootstep();
+      this.shake(0.14, 0.1);
+      this.spawnParticle({
+        kind: 'dust',
+        x: b.x - 28,
+        y: b.y + 4,
+        vx: -40 - Math.random() * 35,
+        vy: -18 - Math.random() * 20,
+        size: 8 + Math.random() * 5,
+        maxLife: 0.55,
+        color: '#8c8374',
+      });
+    }
+
+    if (stage === 2 && b.state === 'tail_smash' && b.stateTimer >= b.stateDuration) {
+      b.state = 'roar';
+      b.stateTimer = 0;
+      b.stateDuration = 3.5;
+      this.sound.playBossRoar(false, true);
+    }
+
+    if ((stage === 0 || stage === 3 || stage === 4) && Math.random() < 0.24) {
+      this.spawnParticle({
+        kind: 'sparkle',
+        x: b.x - 46 + (Math.random() - 0.5) * 42,
+        y: b.y - 54 + (Math.random() - 0.5) * 28,
+        vx: -115 - Math.random() * 120,
+        vy: (Math.random() - 0.5) * 48,
+        size: 3.2 + Math.random() * 2.4,
+        maxLife: 0.42,
+        color: stage === 4 ? '#38bdf8' : '#fbbf24',
+      });
+    }
+
+    if (this.bossIntroTimer <= 0) {
+      this.bossIntroCompleted = true;
+      this.bossIntroStage = -1;
+      b.state = 'walk';
+      b.stateTimer = 0;
+      b.stateDuration = 1.5;
+      this.showDialogue('CHIẾN ĐẤU!', 'Hết 25s giới thiệu! Nhặt Kiếm Xương [J] để chiến đấu với Giáp Sắt 1.3!', 3.2);
+      this.pushHud(true);
+    }
   }
 
   private updateEggHatch(dt: number): void {
@@ -831,7 +1725,7 @@ export class MeziuGameEngine {
       if (this.hatchTimer > 0.35 && this.eggCrackLevel === 0) {
         this.eggCrackLevel = 1;
         this.sound.playEggCrack();
-        this.trauma = Math.min(1, this.trauma + 0.16);
+        this.shake(0.18, 0.14);
       }
       if (this.hatchTimer >= 0.72) {
         this.hatchPhase = 'pop';
@@ -841,10 +1735,9 @@ export class MeziuGameEngine {
         this.vz = 260;
         this.squashX = 0.82;
         this.squashY = 1.24;
-        this.trauma = Math.min(1, this.trauma + 0.32);
+        this.shake(0.28, 0.25);
         this.sound.playEggHatchPop();
 
-        // Burst shell chips & dust
         for (let i = 0; i < 12; i++) {
           const ang = -Math.PI * Math.random();
           const spd = 70 + Math.random() * 140;
@@ -868,12 +1761,17 @@ export class MeziuGameEngine {
         this.hatchTimer = 0;
       }
     } else if (this.hatchPhase === 'fading') {
-      // Eggshell gradually fades out and disappears cleanly
       this.eggAlpha = Math.max(0, 1 - this.hatchTimer / 1.3);
       if (this.eggAlpha <= 0) {
         this.hatchPhase = 'done';
       }
     }
+  }
+
+  private getVerticalInput(): number {
+    const moveUp = this.heldKeys.has('ArrowUp') || this.heldKeys.has('KeyW') || this.virtualHeld.up;
+    const moveDown = this.heldKeys.has('ArrowDown') || this.heldKeys.has('KeyS') || this.virtualHeld.down;
+    return (moveDown ? 1 : 0) - (moveUp ? 1 : 0);
   }
 
   private updatePlayer(dt: number): void {
@@ -896,14 +1794,47 @@ export class MeziuGameEngine {
 
     const hasWings = this.wingBuffTimer > 0;
     const speedMult = hasWings ? WING_SPEED_MULTIPLIER : 1;
-    const speedX = 255 * speedMult;
-    const speedY = 165 * (hasWings ? 1.32 : 1);
+    const speedX = (this.currentLevel === 2 ? 275 : 255) * speedMult;
+    const speedY = 172 * (hasWings ? 1.32 : 1);
     this.vx = ix * speedX;
     this.vy = iy * speedY;
 
-    const nextPos = clampRoadPosition(this.px + this.vx * dt, this.py + this.vy * dt, true);
+    const prevPx = this.px;
+    const prevPy = this.py;
+    const allowPassGate =
+      this.currentLevel === 1
+        ? this.gateUnlocked && this.gateAnimPhase === 'open'
+        : this.bossDefeated && this.bossDefeatTimer <= 0;
+    const nextPos = clampLevelRoadPosition(
+      this.px + this.vx * dt,
+      this.py + this.vy * dt,
+      this.currentLevel,
+      true,
+      allowPassGate
+    );
     this.px = nextPos.x;
     this.py = nextPos.y;
+
+    // Standing palm trees on Level 2 road act as solid cover obstacles until broken by 2 Boss lasers
+    if (this.currentLevel === 2) {
+      for (const obs of this.lv2CoverObstacles) {
+        if (obs.kind !== 'palm' || obs.status !== 'standing') continue;
+        const col = resolveCoverObstacleCollision({
+          px: this.px,
+          py: this.py,
+          pz: this.pz,
+          prevPx,
+          prevPy,
+          obstacleX: obs.x,
+          obstacleY: obs.y,
+          intact: true,
+        });
+        if (col.blocked) {
+          this.px = col.x;
+          this.py = col.y;
+        }
+      }
+    }
 
     // Distance-synced walk animation & enhanced multi-layer footsteps
     const movedDist = Math.hypot(this.vx * dt, this.vy * dt);
@@ -912,7 +1843,7 @@ export class MeziuGameEngine {
       if (this.walkDistAcc >= 28) {
         this.walkDistAcc = 0;
         this.stepToggle = !this.stepToggle;
-        const onBridge = this.px > BRIDGE_START_X && this.px < BRIDGE_END_X;
+        const onBridge = this.currentLevel === 1 && this.px > BRIDGE_START_X && this.px < BRIDGE_END_X;
         this.sound.playFootstep(onBridge, this.stepToggle);
         this.spawnParticle({
           kind: 'dust',
@@ -941,7 +1872,6 @@ export class MeziuGameEngine {
       if (this.coyoteTimer > 0) {
         this.jumpBufferTimer = 0.12;
       } else if (hasWings && this.airFlapsRemaining > 0 && this.pz > 2) {
-        // Winged mid-air flap extends airtime significantly!
         this.airFlapsRemaining--;
         this.vz = Math.max(this.vz + 120, 300);
         this.squashX = 0.88;
@@ -992,12 +1922,10 @@ export class MeziuGameEngine {
       }
     }
 
-    // Variable jump height cut (wings soften release for longer hang-time)
     if (!this.jumpHeld && this.vz > 140) {
       this.vz *= hasWings ? 0.88 : 0.65;
     }
 
-    // Vertical 2.5D jump physics (5s Wing Buff drastically extends airtime)
     if (this.pz > 0 || this.vz !== 0) {
       const activeGravity = hasWings ? (this.vz < 0 && this.jumpHeld ? 280 : WING_GRAVITY) : NORMAL_GRAVITY;
       this.vz -= activeGravity * dt;
@@ -1023,13 +1951,12 @@ export class MeziuGameEngine {
       }
     }
 
-    // Exponentially damp squash-and-stretch back to 1
     const damp = 1 - Math.exp(-15 * dt);
     this.squashX += (1 - this.squashX) * damp;
     this.squashY += (1 - this.squashY) * damp;
 
-    // Check abyss fall off the narrow plank bridge!
-    if (isOverAbyss(this.px, this.py, this.pz)) {
+    // Level 1 Abyss Check
+    if (this.currentLevel === 1 && isOverAbyss(this.px, this.py, this.pz)) {
       this.triggerDefeatGameOver('Rơi xuống vực thẳm!', true);
       return;
     }
@@ -1041,14 +1968,14 @@ export class MeziuGameEngine {
         this.spinAngle += dt * 20;
       }
       if (this.actionTimer <= 0) {
-        this.currentAction = 'none';
+        this.currentAction = 'idle';
         this.spinAngle = 0;
       }
     }
 
     if (this.edgeTriggers.punch) {
       this.edgeTriggers.punch = false;
-      this.performPunch();
+      this.performPrimaryAttack();
     }
 
     if (this.edgeTriggers.kick) {
@@ -1056,35 +1983,190 @@ export class MeziuGameEngine {
       this.performKickCombo();
     }
 
-    // Auto-unlock gate if player walks right up to the stone gate holding the Key
-    if (!this.gateUnlocked && canUnlockGate(this.inventory) && checkHitboxOverlap(this.px, this.py, 78, GATE_X, GATE_Y)) {
-      this.unlockAncientGate();
+    // Level 1 Gate Unlock OR Walk-Through Underground Gate into Level 2
+    if (this.currentLevel === 1) {
+      if (!this.gateUnlocked && canUnlockGate(this.inventory) && checkHitboxOverlap(this.px, this.py, 78, GATE_X, GATE_Y)) {
+        this.unlockAncientGate();
+      } else if (
+        this.gateUnlocked &&
+        this.gateAnimPhase === 'open' &&
+        this.lv1GateTransitionTimer <= 0 &&
+        this.portalCooldown <= 0 &&
+        this.px >= GATE_X - 18
+      ) {
+        this.enterLevel2(!this.lv2Initialized);
+        return;
+      }
+    } else if (this.currentLevel === 2) {
+      // Left Return Gate walks Rex cleanly back to Level 1
+      if (
+        this.portalCooldown <= 0 &&
+        this.px <= LV2_RETURN_PORTAL_X + 16 &&
+        Math.abs(this.py - LV2_RETURN_PORTAL_Y) < 64
+      ) {
+        this.returnToLevel1();
+        return;
+      }
+
+      // East Citadel Gate at step 80 once Boss is defeated (stage cleared)
+      if (this.bossDefeated && this.lv2VictoryDelay <= 0 && this.px >= LV2_EXIT_GATE_X - 18) {
+        this.completeLevel2();
+        return;
+      }
+    }
+  }
+
+  private applyCombatMagnetLunge(): void {
+    // Subtle physical forward lunge toward nearby Boss or diving Pterodactyl for crisp hit feel
+    let targetX: number | null = null;
+    if (this.currentLevel === 2 && this.boss && this.boss.phase !== 'defeated') {
+      const d = Math.abs(this.boss.x - this.px);
+      if (d > 62 && d < 185) targetX = this.boss.x;
+    } else {
+      const diveBird = this.pterodactyls.find(
+        (p) => !p.isSilhouette && p.phase !== 'cruise' && Math.abs(p.x - this.px) < 170
+      );
+      if (diveBird) targetX = diveBird.x;
+    }
+
+    if (targetX !== null) {
+      const stepDir = Math.sign(targetX - this.px);
+      if (stepDir !== 0) {
+        this.facingRight = stepDir > 0;
+        const nudged = clampLevelRoadPosition(this.px + stepDir * 22, this.py, this.currentLevel, true);
+        this.px = nudged.x;
+        this.py = nudged.y;
+      }
+    }
+  }
+
+  private performPrimaryAttack(): void {
+    // 15s cooldown check — if still cooling down, simply do nothing
+    if (!canTriggerPrimaryAttack(this.punchCooldownTimer)) return;
+    this.punchCooldownTimer = PLAYER_PUNCH_COOLDOWN_SEC;
+    this.applyCombatMagnetLunge();
+
+    if (this.hasSword) {
+      const dir = resolveSlashDirection(this.facingRight, this.getVerticalInput());
+      this.performSwordSlash(dir);
+    } else {
+      this.performPunch();
+    }
+    this.pushHud(true);
+  }
+
+  private performSwordSlash(dir: SlashDirection): void {
+    this.currentAction = `slash_${dir}` as ActionType;
+    this.actionDuration = 0.28;
+    this.actionTimer = 0.28;
+    this.squashX = dir === 'up' || dir === 'down' ? 0.94 : 1.15;
+    this.squashY = dir === 'up' || dir === 'down' ? 1.12 : 0.9;
+    this.sound.playSwordSlash();
+
+    const offsetMap: Record<SlashDirection, { dx: number; dy: number; dz: number; r: number }> = {
+      right: { dx: 64, dy: 0, dz: 10, r: 122 },
+      left: { dx: -64, dy: 0, dz: 10, r: 122 },
+      up: { dx: this.facingRight ? 28 : -28, dy: -10, dz: 56, r: 126 },
+      down: { dx: this.facingRight ? 36 : -36, dy: 12, dz: -10, r: 122 },
+    };
+    const box = offsetMap[dir];
+    const hitX = this.px + box.dx;
+    const hitY = this.py + box.dy;
+
+    let hitSomething = false;
+
+    // 1. Hit Level 2 Boss Giáp Sắt 1.3 (1 damage per landed sword strike out of 30)
+    if (this.currentLevel === 2 && this.boss && this.boss.phase !== 'defeated') {
+      const b = this.boss;
+      const bossHitDist = Math.hypot((b.x - hitX) * 0.82, (b.y - hitY) * 1.15);
+      if (bossHitDist <= box.r + 56) {
+        this.damageBoss(1, hitX, hitY - 40);
+        hitSomething = true;
+      }
+    }
+
+    // 2. Shatter/Deflect Boss Rocks with sword slash
+    if (this.currentLevel === 2) {
+      for (const rock of this.bossRocks) {
+        if (!rock.active) continue;
+        const d = Math.hypot(rock.x - hitX, rock.y - rock.z - (hitY - this.pz - box.dz));
+        if (d <= box.r + rock.radius) {
+          rock.active = false;
+          hitSomething = true;
+          this.sound.playBoulderCrash();
+          for (let k = 0; k < 8; k++) {
+            this.spawnParticle({
+              kind: 'rock',
+              x: rock.x,
+              y: rock.y - rock.z,
+              vx: (Math.random() - 0.5) * 190,
+              vy: -60 - Math.random() * 120,
+              size: 5 + Math.random() * 4,
+              maxLife: 0.5,
+              color: '#78716c',
+            });
+          }
+        }
+      }
+    }
+
+    // 3. Also strike world objects / pterodactyls
+    if (this.resolveInteractionHit(false, REX_PUNCH_DAMAGE, dir === 'left' ? -52 : dir === 'right' ? 52 : undefined)) {
+      hitSomething = true;
+    }
+
+    if (hitSomething) {
+      this.sound.playSwordImpact();
+      this.triggerHitStop(0.045);
+      this.shake(0.16, 0.16);
     }
   }
 
   private performPunch(): void {
     this.currentAction = 'punch';
+    this.actionDuration = 0.22;
     this.actionTimer = 0.22;
     this.squashX = 1.14;
     this.squashY = 0.9;
     this.sound.playPunch();
-    this.resolveInteractionHit(false, REX_PUNCH_DAMAGE);
+    const hitWorld = this.resolveInteractionHit(false, REX_PUNCH_DAMAGE);
+    if (this.currentLevel === 2 && this.tryMeleeHitBoss(1, 96)) {
+      this.sound.playSwordImpact();
+    } else if (hitWorld) {
+      // already handled
+    }
   }
 
   private performKickCombo(): void {
-    const res = processKickCombo(this.kickCount, this.lastKickTime, this.simTime);
-    this.kickCount = res.nextCount;
-    this.lastKickTime = this.simTime;
+    // 10s Kick cooldown / 15s Tail Whip cooldown — if still cooling down, simply do nothing
+    const res = resolveKickOrTailWhipCooldown({
+      kickCount: this.kickCount,
+      lastKickTime: this.lastKickTime,
+      now: this.simTime,
+      kickCooldownSec: this.kickCooldownTimer,
+      tailWhipCooldownSec: this.tailWhipCooldownTimer,
+    });
+    if (res.executed === 'none') return;
 
-    if (res.isTailWhip) {
+    this.kickCount = res.nextKickCount;
+    this.lastKickTime = res.nextLastKickTime;
+    this.kickCooldownTimer = res.nextKickCooldownSec;
+    this.tailWhipCooldownTimer = res.nextTailWhipCooldownSec;
+    this.applyCombatMagnetLunge();
+
+    if (res.executed === 'tailwhip') {
       this.currentAction = 'tailwhip';
+      this.actionDuration = 0.38;
       this.actionTimer = 0.38;
       this.spinAngle = 0;
       this.squashX = 1.18;
       this.squashY = 0.88;
-      const hitAnything = this.resolveInteractionHit(true, REX_TAILWHIP_DAMAGE);
+      let hitAnything = this.resolveInteractionHit(true, REX_TAILWHIP_DAMAGE);
+      if (this.currentLevel === 2 && this.tryMeleeHitBoss(1, 132)) {
+        hitAnything = true;
+      }
       this.sound.playTailWhip(hitAnything);
-      this.trauma = Math.min(1, this.trauma + (hitAnything ? 0.55 : 0.28));
+      this.shake(hitAnything ? 0.24 : 0.12, hitAnything ? 0.24 : 0.12);
       this.spawnParticle({
         kind: 'ring',
         x: this.px,
@@ -1095,20 +2177,103 @@ export class MeziuGameEngine {
       });
     } else {
       this.currentAction = 'kick';
+      this.actionDuration = 0.24;
       this.actionTimer = 0.24;
       this.squashX = 1.12;
       this.squashY = 0.92;
       this.sound.playKick();
       this.resolveInteractionHit(false, REX_KICK_DAMAGE);
+      if (this.currentLevel === 2) {
+        this.tryMeleeHitBoss(1, 102);
+      }
     }
+    this.pushHud(true);
   }
 
-  private resolveInteractionHit(isTailWhip: boolean, attackDamage: number): boolean {
-    const reachX = this.px + (this.facingRight ? 38 : -38);
+  private tryMeleeHitBoss(damage: number, reach: number): boolean {
+    if (!this.boss || this.boss.phase === 'defeated') return false;
+    const hitX = this.px + (this.facingRight ? 42 : -42);
+    const d = Math.hypot((this.boss.x - hitX) * 0.82, (this.boss.y - this.py) * 1.15);
+    if (d <= reach + 48) {
+      this.damageBoss(damage, this.boss.x, this.boss.y - 45);
+      return true;
+    }
+    return false;
+  }
+
+  private damageBoss(damage: number, impactX: number, impactY: number): void {
+    if (!this.boss || this.boss.phase === 'defeated') return;
+    const b = this.boss;
+    const res = applyBossHit(b.hp, b.phase, damage);
+    b.hp = res.nextHp;
+    b.phase = res.nextPhase;
+    b.hitFlashTimer = 0.18;
+
+    for (let i = 0; i < 8; i++) {
+      this.spawnParticle({
+        kind: 'sparkle',
+        x: impactX + (Math.random() - 0.5) * 28,
+        y: impactY + (Math.random() - 0.5) * 28,
+        vx: (Math.random() - 0.5) * 180,
+        vy: -40 - Math.random() * 110,
+        size: 4 + Math.random() * 3,
+        maxLife: 0.45,
+        color: b.phase === 'cyber' ? '#38bdf8' : '#fde047',
+      });
+    }
+
+    if (res.triggeredCyber) {
+      b.state = 'transform';
+      b.stateTimer = 0;
+      b.stateDuration = 1.6;
+      b.vx = 0;
+      b.vy = 0;
+      b.transformStage = 0;
+      this.bossLaser.active = false;
+      this.sound.playCyberTransform();
+      this.shake(0.55, 0.24);
+      this.triggerHitStop(0.07);
+      this.showDialogue(BOSS_NAME, 'Grràooo! Máu còn 1/3 — Kích hoạt Giáp Sắt Cyber & Súng Laser!', 3.6);
+    } else if (res.defeated) {
+      b.state = 'idle';
+      b.vx = 0;
+      b.vy = 0;
+      this.bossLaser.active = false;
+      this.bossRocks = [];
+      this.bossDefeated = true;
+      this.bossDefeatTimer = BOSS_DEFEAT_DURATION_SEC;
+      this.bossDefeatAlpha = 1;
+      this.lv2VictoryDelay = 0;
+      this.loreQuote = BOSS_LORE_QUOTE;
+      this.clearInputs();
+      this.sound.setMusicIntensity('explore');
+      this.sound.playBossDefeatCry();
+      this.shake(0.75, 0.36);
+      this.triggerHitStop(0.1);
+      for (let i = 0; i < 28; i++) {
+        this.spawnParticle({
+          kind: 'sparkle',
+          x: b.x + (Math.random() - 0.5) * 90,
+          y: b.y - 45 + (Math.random() - 0.5) * 60,
+          vx: (Math.random() - 0.5) * 240,
+          vy: -60 - Math.random() * 180,
+          size: 5 + Math.random() * 5,
+          maxLife: 1.5,
+          color: i % 2 === 0 ? '#fde047' : '#38bdf8',
+        });
+      }
+      this.showDialogue(BOSS_NAME, 'Grakkkk... Không thể nào... dòng máu của ngươi...', 6.5);
+    }
+
+    this.pushHud(true);
+  }
+
+  private resolveInteractionHit(isTailWhip: boolean, attackDamage: number, customReachOffsetX?: number): boolean {
+    const reachX = this.px + (customReachOffsetX ?? (this.facingRight ? 38 : -38));
     const radius = isTailWhip ? 115 : 88;
     let hit = false;
 
-    // 0. Strike nearby diving / low-flying Pterodactyls (damage = 2 for Kick & Punch!)
+    // 0. Strike nearby diving / low-flying Pterodactyls
     const strikeY = this.py - this.pz - 36;
     for (let i = this.pterodactyls.length - 1; i >= 0; i--) {
       const p = this.pterodactyls[i];
@@ -1121,9 +2286,9 @@ export class MeziuGameEngine {
         p.hp = dmgRes.nextHp;
         p.hitFlashTimer = 0.2;
         p.hitCooldownTimer = 0.18;
-        this.hitstopTimer = 0.045;
+        this.triggerHitStop(0.045);
         this.hitFlashTimer = 0.06;
-        this.trauma = Math.min(1, this.trauma + 0.32);
+        this.shake(0.22, 0.2);
         this.sound.playPteroHit();
 
         for (let f = 0; f < 10; f++) {
@@ -1162,11 +2327,12 @@ export class MeziuGameEngine {
           this.showDialogue('Meziu Rex', 'Thắng rồi! Mọc cánh bay nhanh & nhảy lâu hơn 5 giây!', 3.2);
           this.pushHud(true);
         } else {
-          // Knock bird slightly upward on first strike
           p.y = Math.max(85, p.y - 36);
         }
       }
     }
+
+    if (this.currentLevel !== 1) return hit;
 
     // 1. Left Coconut Palm Tree
     if (checkHitboxOverlap(reachX, this.py, radius, LEFT_TREE_X, LEFT_TREE_Y)) {
@@ -1201,10 +2367,14 @@ export class MeziuGameEngine {
       this.showDialogue('Tượng Khủng Long', 'Bức tượng T-Rex cổ đại... Ánh mắt đá lạnh lẽo như đang dõi theo bước chân ngươi.', 3.6);
     }
 
-    // 4. Old Book
+    // 4. Old Book landmark hint
     if (checkHitboxOverlap(reachX, this.py, radius, BOOK_X, BOOK_Y)) {
       hit = true;
-      this.showDialogue('Cuốn Sách Cũ', '"Ánh sáng ẩn trên tán dừa cao... Chiếc chìa khóa sẽ mở lối qua cánh cổng cổ."', 4.0);
+      if (this.inventory.includes('book')) {
+        this.showDialogue('Cuốn Sách Cũ', 'Đã cất trong Túi đồ — bấm phím [E] hoặc nút Đọc để lật trang!', 3.2);
+      } else {
+        this.showDialogue('Cuốn Sách Cũ', 'Cuốn sách cổ nằm ngay dưới đất — bước tới để nhặt vào Túi đồ!', 3.2);
+      }
     }
 
     // 5. Ancient Locked Gate
@@ -1218,11 +2388,13 @@ export class MeziuGameEngine {
           this.sound.playLockedRattle();
           this.showDialogue('Cánh Cổng Đá', 'Cửa bị khóa chặt! Hãy quay lại cây dừa bên trái và Quất đuôi (bấm K 2 lần) lấy Chìa khóa.', 4.0);
         }
+      } else if (this.gateAnimPhase === 'open' && this.portalCooldown <= 0 && this.lv1GateTransitionTimer <= 0) {
+        this.enterLevel2(!this.lv2Initialized);
       }
     }
 
     if (hit && isTailWhip) {
-      this.hitstopTimer = 0.045;
+      this.triggerHitStop(0.045);
       this.hitFlashTimer = 0.06;
     }
 
@@ -1248,14 +2420,14 @@ export class MeziuGameEngine {
 
   private dropLeftTreeLoot(): void {
     this.leftTreeLooted = true;
-    this.hitstopTimer = 0.055;
-    this.trauma = Math.min(1, this.trauma + 0.65);
+    this.triggerHitStop(0.055);
+    this.shake(0.35, 0.35);
 
-    // Drop Key & Glowing Lightbulb from canopy with crisp parabolic bounce arcs
     this.worldItems.push(
       {
         id: 'key',
         name: ITEM_METADATA.key.label,
+        level: 1,
         x: LEFT_TREE_X + 26,
         y: LEFT_TREE_Y + 6,
         z: 190,
@@ -1267,10 +2439,12 @@ export class MeziuGameEngine {
         bounces: 0,
         collected: false,
         spawnTime: this.simTime,
+        pickupDelay: 0.35,
       },
       {
         id: 'bulb',
         name: ITEM_METADATA.bulb.label,
+        level: 1,
         x: LEFT_TREE_X + 48,
         y: LEFT_TREE_Y - 2,
         z: 180,
@@ -1282,6 +2456,7 @@ export class MeziuGameEngine {
         bounces: 0,
         collected: false,
         spawnTime: this.simTime,
+        pickupDelay: 0.35,
       }
     );
 
@@ -1298,18 +2473,26 @@ export class MeziuGameEngine {
       });
     }
 
-    this.showDialogue('Thành công!', 'Chìa khóa và Bóng đèn đã rơi xuống! Hãy nhặt cả 2 vào Túi đồ rồi qua cầu ván.', 4.0);
+    this.showDialogue('Thành công!', 'Chìa khóa và Bóng đèn đã rơi xuống! Nhặt Chìa khóa qua cầu ván mở cổng.', 4.0);
   }
 
   private updateWorldItems(dt: number): void {
+    const roadMinY = this.currentLevel === 2 ? LV2_ROAD_MIN_Y : ROAD_MIN_Y;
+    const roadMaxY = this.currentLevel === 2 ? LV2_ROAD_MAX_Y : ROAD_MAX_Y;
+    const maxWorldX = this.getActiveWorldWidth() - 45;
+
     for (const item of this.worldItems) {
-      if (item.collected) continue;
+      if (item.collected || item.level !== this.currentLevel) continue;
+
+      if (item.pickupDelay > 0) {
+        item.pickupDelay = Math.max(0, item.pickupDelay - dt);
+      }
 
       if (item.z > 0 || item.vz !== 0) {
         item.vz -= 980 * dt;
         item.z += item.vz * dt;
-        item.x += item.vx * dt;
-        item.y = clamp(item.y + item.vy * dt, ROAD_MIN_Y + 4, ROAD_MAX_Y - 4);
+        item.x = clamp(item.x + item.vx * dt, 50, maxWorldX);
+        item.y = clamp(item.y + item.vy * dt, roadMinY + 4, roadMaxY - 4);
         item.rotation += item.vr * dt;
 
         if (item.z <= 0) {
@@ -1340,12 +2523,84 @@ export class MeziuGameEngine {
         }
       }
 
-      // Auto-pickup when player walks over settled/falling item after brief grace delay
-      if (this.simTime - item.spawnTime > 0.35 && checkHitboxOverlap(this.px, this.py, 58, item.x, item.y)) {
+      // Magnetic attraction physics pulling nearby ground items toward Meziu Rex
+      if (item.pickupDelay <= 0 && item.z <= 2) {
+        const pull = computeMagnetPull({
+          px: this.px,
+          py: this.py,
+          ix: item.x,
+          iy: item.y,
+          radius: ITEM_MAGNET_RADIUS,
+          accel: ITEM_MAGNET_ACCEL,
+          dt,
+        });
+        if (pull.active) {
+          item.x = clamp(item.x + pull.dvx * 16 * dt + (this.px - item.x) * Math.min(1, dt * 4.5), 50, maxWorldX);
+          item.y = clamp(item.y + pull.dvy * 16 * dt + (this.py - item.y) * Math.min(1, dt * 4.5), roadMinY + 4, roadMaxY - 4);
+          if (this.magnetSfxCooldown <= 0) {
+            this.magnetSfxCooldown = 0.55;
+            this.sound.playMagnetPull();
+          }
+          if (Math.random() < 0.35) {
+            this.spawnParticle({
+              kind: 'sparkle',
+              x: item.x + (Math.random() - 0.5) * 14,
+              y: item.y - 12,
+              vx: (this.px - item.x) * 1.4,
+              vy: (this.py - item.y) * 1.4 - 18,
+              size: 3 + Math.random() * 2,
+              maxLife: 0.32,
+              color: '#fde047',
+            });
+          }
+        }
+      }
+
+      if (item.pickupDelay <= 0 && checkHitboxOverlap(this.px, this.py, 54, item.x, item.y)) {
         const res = addItemToInventory(this.inventory, item.id);
         if (res.added) {
           item.collected = true;
+          // If 2-slot bag overflowed and kicked out oldest item, spawn that evicted item at Rex's feet!
+          if (res.droppedItem) {
+            if (res.droppedItem === 'sword') {
+              this.hasSword = false;
+              this.worldSword = {
+                active: true,
+                level: this.currentLevel,
+                x: clamp(this.px - (this.facingRight ? 36 : -36), 60, maxWorldX),
+                y: this.py,
+                z: 24,
+                vx: this.facingRight ? -75 : 75,
+                vy: 0,
+                vz: 115,
+                rotation: 0,
+                vr: 8,
+                state: 'thrown_air',
+                pickupDelay: 1.5,
+                didThrownHit: true,
+              };
+            } else {
+              this.worldItems.push({
+                id: res.droppedItem,
+                name: ITEM_METADATA[res.droppedItem].label,
+                level: this.currentLevel,
+                x: clamp(this.px - (this.facingRight ? 36 : -36), 60, maxWorldX),
+                y: this.py,
+                z: 24,
+                vx: this.facingRight ? -45 : 45,
+                vy: 0,
+                vz: 110,
+                rotation: 0,
+                vr: 4,
+                bounces: 0,
+                collected: false,
+                spawnTime: this.simTime,
+                pickupDelay: 1.4,
+              });
+            }
+          }
           this.inventory = res.nextSlots;
+          this.hasSword = this.inventory.includes('sword');
           this.sound.playPickup();
           for (let i = 0; i < 10; i++) {
             this.spawnParticle({
@@ -1356,30 +2611,652 @@ export class MeziuGameEngine {
               vy: -20 - Math.random() * 80,
               size: 4 + Math.random() * 3,
               maxLife: 0.55,
-              color: item.id === 'bulb' ? '#fef08a' : '#d6d3d1',
+              color: item.id === 'bulb' ? '#fef08a' : item.id === 'book' ? '#f59e0b' : '#d6d3d1',
             });
           }
           const meta = ITEM_METADATA[item.id];
-          this.showDialogue('Nhặt vật phẩm', `Đã cất ${meta.label} vào Túi đồ (${this.inventory.length}/2).`, 2.8);
+          const extra = item.id === 'book' ? ' Nhấn [E] để đọc!' : '';
+          this.showDialogue('Nhặt vật phẩm', `Đã cất ${meta.label} vào Túi đồ (${this.inventory.length}/2).${extra}`, 2.8);
           this.pushHud(true);
         }
       }
     }
   }
 
+  private updateWorldSword(dt: number): void {
+    const sw = this.worldSword;
+    if (!sw.active || sw.level !== this.currentLevel) return;
+
+    if (sw.pickupDelay > 0) {
+      sw.pickupDelay = Math.max(0, sw.pickupDelay - dt);
+    }
+
+    if (sw.state === 'thrown_air') {
+      const prevDir = sw.vx >= 0 ? 1 : -1;
+      sw.x += sw.vx * dt;
+      sw.vz -= 640 * dt;
+      sw.z += sw.vz * dt;
+      sw.rotation += sw.vr * dt;
+
+      // Hit Boss mid-flight!
+      if (!sw.didThrownHit && this.boss && this.boss.phase !== 'defeated') {
+        const d = Math.hypot(sw.x - this.boss.x, sw.y - this.boss.y);
+        if (d <= 86) {
+          sw.didThrownHit = true;
+          this.damageBoss(2, sw.x, sw.y - 42);
+          sw.vx = -sw.vx * 0.25;
+          sw.vz = 180;
+          this.sound.playSwordImpact();
+          this.triggerHitStop(0.05);
+        }
+      }
+
+      if (sw.z <= 0) {
+        sw.z = 0;
+        sw.vx = 0;
+        sw.vz = 0;
+        sw.vr = 0;
+        sw.state = 'dropped';
+        // Simply drop naturally onto the ground with zero shadow or glow
+        sw.rotation = (prevDir >= 0 ? 1 : -1) * 1.36;
+        sw.pickupDelay = Math.max(sw.pickupDelay, 0.75);
+        this.sound.playSwordPlant();
+      }
+      sw.x = clamp(sw.x, 70, this.getActiveWorldWidth() - 70);
+    } else if (sw.z > 0) {
+      sw.vz -= 780 * dt;
+      sw.z = Math.max(0, sw.z + sw.vz * dt);
+      if (sw.z <= 0) {
+        sw.z = 0;
+        sw.vz = 0;
+        sw.state = 'dropped';
+      }
+    }
+
+    // Magnetic attraction pulls dropped/planted Bone Sword toward Meziu Rex
+    if (sw.pickupDelay <= 0 && sw.state !== 'thrown_air' && !this.hasSword) {
+      const pull = computeMagnetPull({
+        px: this.px,
+        py: this.py,
+        ix: sw.x,
+        iy: sw.y,
+        radius: ITEM_MAGNET_RADIUS + 20,
+        accel: ITEM_MAGNET_ACCEL,
+        dt,
+      });
+      if (pull.active) {
+        sw.state = 'picking_up';
+        sw.x = clamp(sw.x + pull.dvx * 18 * dt + (this.px - sw.x) * Math.min(1, dt * 4.8), 65, this.getActiveWorldWidth() - 65);
+        sw.y = clamp(sw.y + pull.dvy * 18 * dt + (this.py - sw.y) * Math.min(1, dt * 4.8), LV2_ROAD_MIN_Y + 4, LV2_ROAD_MAX_Y - 4);
+        if (this.magnetSfxCooldown <= 0) {
+          this.magnetSfxCooldown = 0.55;
+          this.sound.playMagnetPull();
+        }
+        if (Math.random() < 0.4) {
+          this.spawnParticle({
+            kind: 'sparkle',
+            x: sw.x + (Math.random() - 0.5) * 18,
+            y: sw.y - 16,
+            vx: (this.px - sw.x) * 1.6,
+            vy: (this.py - sw.y) * 1.6 - 20,
+            size: 3.5 + Math.random() * 2,
+            maxLife: 0.35,
+            color: '#fde047',
+          });
+        }
+      }
+    }
+
+    // Auto-equip & store inside 2-slot inventory when Meziu Rex reaches the Bone Sword
+    if (
+      sw.pickupDelay <= 0 &&
+      sw.state !== 'thrown_air' &&
+      !this.hasSword &&
+      checkHitboxOverlap(this.px, this.py, 58, sw.x, sw.y)
+    ) {
+      const invRes = addItemToInventory(this.inventory, 'sword');
+      if (invRes.added) {
+        if (invRes.droppedItem) {
+          this.worldItems.push({
+            id: invRes.droppedItem,
+            name: ITEM_METADATA[invRes.droppedItem].label,
+            level: this.currentLevel,
+            x: clamp(this.px - (this.facingRight ? 36 : -36), 60, this.getActiveWorldWidth() - 60),
+            y: this.py,
+            z: 24,
+            vx: this.facingRight ? -45 : 45,
+            vy: 0,
+            vz: 110,
+            rotation: 0,
+            vr: 4,
+            bounces: 0,
+            collected: false,
+            spawnTime: this.simTime,
+            pickupDelay: 1.4,
+          });
+        }
+        this.inventory = invRes.nextSlots;
+        this.hasSword = true;
+        sw.active = false;
+        this.sound.playPickup();
+        for (let i = 0; i < 12; i++) {
+          this.spawnParticle({
+            kind: 'sparkle',
+            x: sw.x + (Math.random() - 0.5) * 32,
+            y: sw.y - 24,
+            vx: (Math.random() - 0.5) * 110,
+            vy: -30 - Math.random() * 80,
+            size: 4 + Math.random() * 3,
+            maxLife: 0.6,
+            color: '#fde047',
+          });
+        }
+        this.showDialogue('Kiếm Xương Cổ!', 'Đã cất Kiếm Xương vào Túi đồ! Chém 4 hướng bằng [J], ném [G] hoặc thả [Q]!', 3.6);
+        this.pushHud(true);
+      }
+    }
+  }
+
+  private updateBoss(dt: number): void {
+    const b = this.boss;
+    if (!b || b.phase === 'defeated') return;
+
+    b.animTime += dt;
+    b.stateTimer += dt;
+    if (b.hitFlashTimer > 0) b.hitFlashTimer = Math.max(0, b.hitFlashTimer - dt);
+
+    const dxToPlayer = this.px - b.x;
+    const dyToPlayer = this.py - b.y;
+    const distToPlayer = Math.hypot(dxToPlayer, dyToPlayer);
+
+    if (b.state === 'transform') {
+      b.transformStage = Math.min(3, Math.floor((b.stateTimer / b.stateDuration) * 4));
+      if (Math.random() < 0.4) {
+        this.spawnParticle({
+          kind: 'sparkle',
+          x: b.x + (Math.random() - 0.5) * 90,
+          y: b.y - 30 - Math.random() * 60,
+          vx: (Math.random() - 0.5) * 160,
+          vy: -40 - Math.random() * 100,
+          size: 4 + Math.random() * 3,
+          maxLife: 0.45,
+          color: '#38bdf8',
+        });
+      }
+      if (b.stateTimer >= b.stateDuration) {
+        b.phase = 'cyber';
+        b.state = 'laser_fire';
+        b.stateTimer = 0;
+        b.stateDuration = 1.75;
+        b.didAttackHit = false;
+        b.facingRight = dxToPlayer >= 0;
+        this.startBossLaser(b);
+      }
+      return;
+    }
+
+    if (b.state === 'roar') {
+      b.facingRight = dxToPlayer >= 0;
+      if (b.stateTimer >= b.stateDuration) {
+        b.state = 'walk';
+        b.stateTimer = 0;
+        b.stateDuration = 1.7;
+      }
+      return;
+    }
+
+    if (b.state === 'walk') {
+      b.facingRight = dxToPlayer >= 0;
+      const moveSpeed = b.phase === 'cyber' ? 148 : 118;
+      const moveYSpeed = 95;
+      const dirX = Math.abs(dxToPlayer) > 28 ? Math.sign(dxToPlayer) : 0;
+      const dirY = Math.abs(dyToPlayer) > 14 ? Math.sign(dyToPlayer) : 0;
+
+      b.x = clamp(b.x + dirX * moveSpeed * dt, 240, LV2_EXIT_GATE_X - 110);
+      b.y = clamp(b.y + dirY * moveYSpeed * dt, LV2_ROAD_MIN_Y + 8, LV2_ROAD_MAX_Y - 6);
+
+      b.stepDustAcc += Math.hypot(dirX * moveSpeed * dt, dirY * moveYSpeed * dt);
+      if (b.stepDustAcc >= 48) {
+        b.stepDustAcc = 0;
+        this.sound.playBossFootstep();
+        this.shake(0.1, 0.08);
+        this.spawnParticle({
+          kind: 'dust',
+          x: b.x + (b.facingRight ? -24 : 24),
+          y: b.y + 4,
+          vx: (Math.random() - 0.5) * 45,
+          vy: -14 - Math.random() * 14,
+          size: 7 + Math.random() * 4,
+          maxLife: 0.45,
+          color: '#78716c',
+        });
+      }
+
+      if (b.stateTimer >= b.stateDuration || distToPlayer < 175) {
+        // Choose next fierce boss attack
+        const roll = Math.random();
+        b.didAttackHit = false;
+        b.didSpawnRocks = false;
+        b.facingRight = dxToPlayer >= 0;
+
+        if (b.phase === 'cyber' && roll < 0.42) {
+          b.state = 'laser_fire';
+          b.stateTimer = 0;
+          b.stateDuration = 1.75;
+          this.startBossLaser(b);
+        } else if (roll < 0.72 || distToPlayer < 210) {
+          b.state = 'tail_smash';
+          b.stateTimer = 0;
+          b.stateDuration = 1.15;
+        } else {
+          b.state = 'roll_charge';
+          b.stateTimer = 0;
+          b.stateDuration = 1.35;
+          this.sound.playBossRoar();
+        }
+      }
+      return;
+    }
+
+    if (b.state === 'tail_smash') {
+      const t = b.stateTimer / b.stateDuration;
+      // Peak tail slam impact around 0.45
+      if (t >= 0.44 && !b.didSpawnRocks) {
+        b.didSpawnRocks = true;
+        this.sound.playEarthquakeSlam();
+        this.shake(0.48, 0.34);
+
+        // Spawn 2 to 5 boulders (mix of falling boulders & flying rocks across the arena!)
+        const rockCount = pickBoulderCount(Math.random());
+        for (let r = 0; r < rockCount; r++) {
+          const isFlying = r === 0 || (rockCount >= 4 && r === 1);
+          if (isFlying) {
+            const dir = dxToPlayer >= 0 ? 1 : -1;
+            this.bossRocks.push({
+              id: this.nextRockId++,
+              x: b.x + dir * 48,
+              y: clamp(b.y + (Math.random() - 0.5) * 44, LV2_ROAD_MIN_Y + 6, LV2_ROAD_MAX_Y - 6),
+              z: 28,
+              vx: dir * (270 + Math.random() * 140),
+              vy: (Math.random() - 0.5) * 40,
+              vz: 240 + Math.random() * 120,
+              radius: 22,
+              rotation: 0,
+              vr: dir * 9,
+              active: true,
+              hasHitPlayer: false,
+              mode: 'flying',
+            });
+          } else {
+            const targetX = clamp(
+              this.px + (Math.random() - 0.5) * 340,
+              180,
+              LV2_EXIT_GATE_X - 100
+            );
+            const targetY = clamp(
+              this.py + (Math.random() - 0.5) * 64,
+              LV2_ROAD_MIN_Y + 8,
+              LV2_ROAD_MAX_Y - 6
+            );
+            this.bossRocks.push({
+              id: this.nextRockId++,
+              x: targetX,
+              y: targetY,
+              z: 360 + r * 65,
+              vx: (Math.random() - 0.5) * 24,
+              vy: 0,
+              vz: -40,
+              radius: 24,
+              rotation: Math.random() * Math.PI,
+              vr: (Math.random() - 0.5) * 7,
+              active: true,
+              hasHitPlayer: false,
+              mode: 'falling',
+            });
+          }
+        }
+
+        // Direct shockwave hit if Rex is grounded near tail club
+        if (!b.didAttackHit && this.pz < 24 && Math.hypot(this.px - b.x, (this.py - b.y) * 1.2) < 195) {
+          b.didAttackHit = true;
+          this.damagePlayerLevel2(BOSS_HIT_DAMAGE_TO_PLAYER, 'Trúng chiêu động đất quất đuôi của Giáp Sắt 1.3!');
+        }
+      }
+
+      if (b.stateTimer >= b.stateDuration) {
+        b.state = 'walk';
+        b.stateTimer = 0;
+        b.stateDuration = 1.45;
+      }
+      return;
+    }
+
+    if (b.state === 'roll_charge') {
+      const t = b.stateTimer / b.stateDuration;
+      if (t >= 0.22 && t <= 0.86) {
+        const dir = b.facingRight ? 1 : -1;
+        const speed = b.phase === 'cyber' ? 420 : 365;
+        b.x = clamp(b.x + dir * speed * dt, 220, LV2_EXIT_GATE_X - 100);
+        b.y = clamp(b.y + Math.sign(dyToPlayer) * 45 * dt, LV2_ROAD_MIN_Y + 8, LV2_ROAD_MAX_Y - 6);
+
+        if (Math.random() < 0.45) {
+          this.spawnParticle({
+            kind: 'dust',
+            x: b.x - dir * 32,
+            y: b.y + 4,
+            vx: -dir * 60,
+            vy: -20 - Math.random() * 25,
+            size: 8 + Math.random() * 5,
+            maxLife: 0.45,
+            color: '#8c8374',
+          });
+        }
+
+        if (!b.didAttackHit && this.pz < 48 && Math.hypot(this.px - b.x, (this.py - b.y) * 1.25) < 92) {
+          b.didAttackHit = true;
+          this.damagePlayerLevel2(BOSS_HIT_DAMAGE_TO_PLAYER, 'Bị Giáp Sắt 1.3 cuộn tròn húc trúng!');
+        }
+      }
+
+      if (b.stateTimer >= b.stateDuration) {
+        b.state = 'walk';
+        b.stateTimer = 0;
+        b.stateDuration = 1.35;
+      }
+      return;
+    }
+
+    if (b.state === 'laser_fire') {
+      if (b.stateTimer >= b.stateDuration) {
+        this.bossLaser.active = false;
+        b.state = 'walk';
+        b.stateTimer = 0;
+        b.stateDuration = 1.5;
+      }
+    }
+  }
+
+  private updateLv2CoverObstacles(dt: number): void {
+    for (const obs of this.lv2CoverObstacles) {
+      obs.scorchTimer = 0;
+
+      if (obs.status === 'falling') {
+        obs.fallVel += dt * 3.8;
+        obs.fallAngle += obs.fallDir * obs.fallVel * dt;
+        if (Math.abs(obs.fallAngle) >= 1.44) {
+          obs.fallAngle = obs.fallDir * 1.46;
+          obs.status = 'destroyed';
+          obs.fallAlpha = 1;
+          if (!obs.didThud) {
+            obs.didThud = true;
+            this.sound.playTreeFallThud();
+            this.shake(0.32, 0.24);
+            this.spawnTreeLeaves(obs.x + obs.fallDir * 110, obs.y - 14, 16);
+            for (let k = 0; k < 10; k++) {
+              this.spawnParticle({
+                kind: 'dust',
+                x: obs.x + obs.fallDir * (40 + Math.random() * 90),
+                y: obs.y + (Math.random() - 0.5) * 14,
+                vx: (Math.random() - 0.5) * 90,
+                vy: -20 - Math.random() * 40,
+                size: 6 + Math.random() * 4,
+                maxLife: 0.6,
+                color: '#57534e',
+              });
+            }
+          }
+        }
+      } else if (obs.status === 'destroyed' && obs.fallAlpha > 0) {
+        obs.fallAlpha = Math.max(0, obs.fallAlpha - dt * 0.72);
+      }
+    }
+  }
+
+  private startBossLaser(b: BossEntity): void {
+    const dir: 1 | -1 = this.px >= b.x ? 1 : -1;
+    b.facingRight = dir === 1;
+    this.bossLaser = {
+      active: true,
+      charging: true,
+      firing: false,
+      originX: b.x + dir * 72,
+      originY: b.y - 52,
+      dir,
+      hitX: null,
+      targetY: b.y,
+      timer: 0,
+      hasHitPlayer: false,
+      appliedTargets: [],
+    };
+    this.sound.playLaserCharge();
+  }
+
+  private updateBossLaser(dt: number): void {
+    const l = this.bossLaser;
+    const b = this.boss;
+    if (!l.active || !b || b.phase === 'defeated') {
+      l.active = false;
+      return;
+    }
+
+    l.timer += dt;
+    l.originX = b.x + l.dir * 74;
+    l.originY = b.y - 54;
+    l.targetY = b.y;
+
+    const laserTargets: LaserCoverTarget[] = [
+      ...this.lv2CoverObstacles
+        .filter((o) => o.status === 'standing')
+        .map((o) => ({
+          id: o.id,
+          x: o.x,
+          y: o.y,
+          blocking: o.kind === 'palm',
+          halfHeight: o.kind === 'palm' ? 62 : 42,
+        })),
+      {
+        id: 'lv2_return_gate',
+        x: LV2_RETURN_PORTAL_X,
+        y: LV2_RETURN_PORTAL_Y,
+        blocking: true,
+        halfHeight: 96,
+      },
+      {
+        id: 'lv2_exit_gate',
+        x: LV2_EXIT_GATE_X,
+        y: LV2_EXIT_GATE_Y,
+        blocking: true,
+        halfHeight: 96,
+      },
+    ];
+
+    const impact = resolveLaserBeamImpact({
+      originX: l.originX,
+      dir: l.dir,
+      targetY: l.targetY,
+      maxRange: 1200,
+      targets: laserTargets,
+    });
+    l.hitX = impact.endX;
+
+    if (l.timer < 0.88) {
+      l.charging = true;
+      l.firing = false;
+    } else if (l.timer < 1.5) {
+      if (!l.firing) {
+        l.charging = false;
+        l.firing = true;
+        this.sound.playLaserBlast();
+        this.shake(0.35, 0.26);
+      }
+
+      // Handle laser impact against standing cover palms & stone arches (NO black scorch marks)
+      if (impact.hitTargetId && !l.appliedTargets.includes(impact.hitTargetId)) {
+        l.appliedTargets.push(impact.hitTargetId);
+        if (impact.hitTargetId === 'lv2_return_gate' || impact.hitTargetId === 'lv2_exit_gate') {
+          this.sound.playTreeCharCrack();
+        } else {
+          const obs = this.lv2CoverObstacles.find((o) => o.id === impact.hitTargetId);
+          if (obs && obs.status === 'standing' && obs.kind === 'palm') {
+            const hitRes = applyLaserHitToPalm(obs.laserHits, l.dir);
+            obs.laserHits = hitRes.nextHits;
+            obs.scorchTimer = 0;
+            obs.permanentFloorScorch = false;
+            if (hitRes.broken) {
+              obs.status = 'falling';
+              obs.fallDir = hitRes.fallDir;
+              obs.fallAngle = 0;
+              obs.fallVel = 0.35;
+              this.sound.playTreeSnap();
+              this.shake(0.28, 0.22);
+              this.spawnTreeLeaves(obs.x, obs.y - 160, 14);
+              this.showDialogue('Cây dừa gãy đổ!', 'Tia Laser đã bắn gãy cây dừa chắn đường!', 2.6);
+            } else {
+              this.sound.playTreeCharCrack();
+              this.showDialogue('Che chắn!', 'Cây dừa đã chặn tia Laser! Thêm 1 phát nữa sẽ gãy đổ!', 2.5);
+            }
+          }
+        }
+        for (let s = 0; s < 14; s++) {
+          this.spawnParticle({
+            kind: 'sparkle',
+            x: impact.endX + (Math.random() - 0.5) * 20,
+            y: l.originY + (Math.random() - 0.5) * 32,
+            vx: -l.dir * (60 + Math.random() * 140),
+            vy: -40 + (Math.random() - 0.5) * 140,
+            size: 4 + Math.random() * 3,
+            maxLife: 0.55,
+            color: s % 2 === 0 ? '#ef4444' : '#fde047',
+          });
+        }
+      }
+
+      // Check laser collision along beam stopping at impact.endX (cover palm shields Rex behind it!)
+      const maxReachDist = Math.abs(impact.endX - l.originX);
+      const playerDist = Math.abs(this.px - l.originX);
+      if (!l.hasHitPlayer && this.invulnTimer <= 0 && this.pz < 66 && playerDist <= maxReachDist + 10) {
+        const inFront = l.dir === 1 ? this.px >= l.originX - 18 : this.px <= l.originX + 18;
+        const distBeam = Math.abs(this.py - l.targetY);
+        if (inFront && distBeam <= 42) {
+          l.hasHitPlayer = true;
+          this.damagePlayerLevel2(BOSS_HIT_DAMAGE_TO_PLAYER, 'Bị Súng Laser của Giáp Sắt 1.3 bắn trúng!');
+        }
+      }
+    } else {
+      l.charging = false;
+      l.firing = false;
+      l.active = false;
+    }
+  }
+
+  private updateBossRocks(dt: number): void {
+    for (let i = this.bossRocks.length - 1; i >= 0; i--) {
+      const r = this.bossRocks[i];
+      if (!r.active) {
+        this.bossRocks.splice(i, 1);
+        continue;
+      }
+
+      r.x += r.vx * dt;
+      r.y = clamp(r.y + r.vy * dt, LV2_ROAD_MIN_Y, LV2_ROAD_MAX_Y);
+      r.vz -= 740 * dt;
+      r.z += r.vz * dt;
+      r.rotation += r.vr * dt;
+
+      // Check rock collision with Meziu Rex
+      if (!r.hasHitPlayer && this.invulnTimer <= 0) {
+        const dz = Math.abs(r.z - (this.pz + 24));
+        const dxy = Math.hypot(r.x - this.px, (r.y - this.py) * 1.2);
+        if (dxy <= r.radius + 26 && dz <= 44) {
+          r.hasHitPlayer = true;
+          r.active = false;
+          this.sound.playBoulderCrash();
+          this.damagePlayerLevel2(BOSS_HIT_DAMAGE_TO_PLAYER, 'Bị đá rơi của Giáp Sắt 1.3 đè trúng!');
+          for (let k = 0; k < 8; k++) {
+            this.spawnParticle({
+              kind: 'rock',
+              x: r.x,
+              y: r.y - r.z,
+              vx: (Math.random() - 0.5) * 180,
+              vy: -50 - Math.random() * 120,
+              size: 5 + Math.random() * 4,
+              maxLife: 0.5,
+              color: '#78716c',
+            });
+          }
+          continue;
+        }
+      }
+
+      // Ground impact
+      if (r.z <= 0) {
+        r.z = 0;
+        if (r.mode === 'flying' && Math.abs(r.vz) > 150) {
+          r.vz = -r.vz * 0.42;
+          r.vx *= 0.72;
+          this.sound.playBoulderCrash();
+        } else {
+          this.sound.playBoulderCrash();
+          this.shake(0.14, 0.12);
+          for (let k = 0; k < 8; k++) {
+            this.spawnParticle({
+              kind: 'rock',
+              x: r.x + (Math.random() - 0.5) * 18,
+              y: r.y,
+              vx: (Math.random() - 0.5) * 160,
+              vy: -40 - Math.random() * 90,
+              size: 5 + Math.random() * 4,
+              maxLife: 0.48,
+              color: '#78716c',
+            });
+          }
+          r.active = false;
+        }
+      }
+
+      if (r.x < -80 || r.x > LV2_WORLD_WIDTH + 80) {
+        r.active = false;
+      }
+    }
+  }
+
+  private damagePlayerLevel2(amount: number, reason: string): void {
+    if (this.invulnTimer > 0 || this.state !== 'playing') return;
+    const res = applyPlayerLevel2Damage(this.playerHp, amount);
+    this.playerHp = res.nextHp;
+    this.invulnTimer = 1.05;
+    this.hitFlashTimer = 0.22;
+    this.triggerHitStop(0.06); // CameraShake.TriggerHitStop
+    this.shake(0.28, 0.24); // CameraShake.Shake
+    this.sound.playRexBiteHurt();
+
+    if (res.defeated) {
+      this.triggerDefeatGameOver(reason, false);
+    } else {
+      this.showDialogue('Meziu Rex', `Á! Mất ${amount} máu (${this.playerHp}/${LV2_PLAYER_MAX_HP} HP)!`, 2.2);
+      this.pushHud(true);
+    }
+  }
+
   private unlockAncientGate(): void {
     this.gateUnlocked = true;
+    this.gateAnimPhase = 'key_insert';
+    this.gateAnimTimer = 0;
+    this.gateOpenProgress = 0;
     this.inventory = removeItemFromInventory(this.inventory, 'key');
-    this.gateShake = 1.0;
-    this.victoryDelayTimer = 1.15;
-    this.trauma = Math.min(1, this.trauma + 0.5);
-    this.hitstopTimer = 0.05;
+    if (this.selectedSlot !== null && !this.inventory[this.selectedSlot]) {
+      this.selectedSlot = this.inventory.length > 0 ? 0 : null;
+    }
+    this.gateShake = 0.72;
+    this.lv1GateTransitionTimer = 1.65;
+    this.shake(0.32, 0.22);
+    this.triggerHitStop(0.05);
     this.sound.playGateUnlockVictory();
-    this.showDialogue('Cánh Cổng Cổ Đại', 'Cạch! Chìa khóa vừa khớp! Cánh cổng dẫn sang Level 2 đang mở ra...', 3.0);
+    this.showDialogue('Cánh Cổng Cổ Đại', 'Đang tra chìa khóa xoay ổ... Thắp sáng cổng ánh sáng dẫn sang Level 2!', 3.2);
     this.pushHud(true);
   }
 
-  private completeLevel1(): void {
+  private completeLevel2(): void {
     this.state = 'victory';
     this.clearInputs();
     this.sound.stopMusic();
@@ -1395,14 +3272,14 @@ export class MeziuGameEngine {
     this.pushHud(true);
   }
 
-  private triggerDefeatGameOver(reason: string, fromAbyss = false): void {
+  private triggerDefeatGameOver(reason: string, fromAbyss: boolean): void {
     this.state = 'gameover';
     this.deathReason = reason;
-    this.respawnCountdown = 2.2;
+    this.respawnCountdown = 2.6;
     this.fallVy = fromAbyss ? 80 : -140;
     this.fallRot = 0;
     this.fallAlpha = 1;
-    this.trauma = Math.min(1, this.trauma + 0.52);
+    this.shake(0.42, 0.3);
     this.clearInputs();
     this.sound.stopMusic();
     if (fromAbyss) {
@@ -1415,14 +3292,32 @@ export class MeziuGameEngine {
 
   private updateCamera(dt: number): void {
     const viewWorldW = WORLD_HEIGHT * (this.viewW / this.viewH);
+    const worldW = this.getActiveWorldWidth();
+    const lerp = 1 - Math.exp(-5.5 * dt);
+
+    if (this.currentLevel === 2 && this.bossIntroTimer > 0 && this.boss) {
+      // Smoothly pull out over the final 1.8s back to Rex
+      const pullOut = this.bossIntroTimer < 1.8 ? this.bossIntroTimer / 1.8 : 1;
+      const targetZoom = 1 + 0.48 * pullOut;
+      const bossFocusX = clamp(this.boss.x - viewWorldW * 0.5, 0, Math.max(0, worldW - viewWorldW));
+      const playerFocusX = clamp(this.px + 95 - viewWorldW * 0.45, 0, Math.max(0, worldW - viewWorldW));
+      const targetCamX = playerFocusX + (bossFocusX - playerFocusX) * pullOut;
+      const targetFocusY = WORLD_HEIGHT * 0.5 + (this.boss.y - 112 - WORLD_HEIGHT * 0.5) * pullOut;
+
+      this.camZoom += (targetZoom - this.camZoom) * lerp;
+      this.camX += (targetCamX - this.camX) * lerp;
+      this.camFocusY += (targetFocusY - this.camFocusY) * lerp;
+      return;
+    }
+
     const lookAhead = this.facingRight ? 95 : -95;
-    const targetCamX = clamp(this.px + lookAhead - viewWorldW * 0.45, 0, Math.max(0, WORLD_WIDTH - viewWorldW));
-    const lerp = 1 - Math.exp(-6.5 * dt);
-    this.camX += (targetCamX - this.camX) * lerp;
+    const targetCamX = clamp(this.px + lookAhead - viewWorldW * 0.45, 0, Math.max(0, worldW - viewWorldW));
+    this.camX += (targetCamX - this.camX) * (1 - Math.exp(-6.5 * dt));
+    this.camZoom += (1 - this.camZoom) * lerp;
+    this.camFocusY += (WORLD_HEIGHT * 0.5 - this.camFocusY) * lerp;
   }
 
   private updateEyes(dt: number): void {
-    // Natural blink timer
     if (this.blinkDuration > 0) {
       this.blinkDuration = Math.max(0, this.blinkDuration - dt);
     } else {
@@ -1433,28 +3328,34 @@ export class MeziuGameEngine {
       }
     }
 
-    // Look toward nearest attacker, item, or movement direction
     let tx = this.facingRight ? 1 : -1;
     let ty = 0;
 
-    const threateningBird = this.pterodactyls.find(
-      (p) => !p.isSilhouette && (p.phase === 'telegraph' || p.phase === 'diving') && Math.abs(p.x - this.px) < 340
-    );
-    const nearbyItem = this.worldItems.find((it) => !it.collected && Math.abs(it.x - this.px) < 190);
-    if (threateningBird) {
-      tx = threateningBird.x >= this.px ? (this.facingRight ? 0.8 : -0.8) : (this.facingRight ? -0.8 : 0.8);
-      ty = threateningBird.y < this.py - 40 ? -0.9 : 0.1;
-    } else if (nearbyItem) {
-      tx = nearbyItem.x >= this.px ? (this.facingRight ? 0.7 : -0.7) : (this.facingRight ? -0.7 : 0.7);
-      ty = nearbyItem.z > 40 ? -0.85 : 0.65;
-    } else if (!this.leftTreeLooted && Math.abs(this.px - LEFT_TREE_X) < 160) {
-      tx = 0.35;
-      ty = -0.85;
-    } else if (Math.abs(this.px - GATE_X) < 180) {
-      tx = 0.9;
-      ty = -0.25;
-    } else if (this.pz > 10) {
-      ty = this.vz > 0 ? -0.45 : 0.55;
+    if (this.currentLevel === 2 && this.boss && this.boss.phase !== 'defeated') {
+      tx = this.boss.x >= this.px ? (this.facingRight ? 0.9 : -0.9) : (this.facingRight ? -0.9 : 0.9);
+      ty = -0.15;
+    } else {
+      const threateningBird = this.pterodactyls.find(
+        (p) => !p.isSilhouette && (p.phase === 'telegraph' || p.phase === 'diving') && Math.abs(p.x - this.px) < 340
+      );
+      const nearbyItem = this.worldItems.find(
+        (it) => !it.collected && it.level === this.currentLevel && Math.abs(it.x - this.px) < 190
+      );
+      if (threateningBird) {
+        tx = threateningBird.x >= this.px ? (this.facingRight ? 0.8 : -0.8) : (this.facingRight ? -0.8 : 0.8);
+        ty = threateningBird.y < this.py - 40 ? -0.9 : 0.1;
+      } else if (nearbyItem) {
+        tx = nearbyItem.x >= this.px ? (this.facingRight ? 0.7 : -0.7) : (this.facingRight ? -0.7 : 0.7);
+        ty = nearbyItem.z > 40 ? -0.85 : 0.65;
+      } else if (!this.leftTreeLooted && Math.abs(this.px - LEFT_TREE_X) < 160) {
+        tx = 0.35;
+        ty = -0.85;
+      } else if (Math.abs(this.px - GATE_X) < 180) {
+        tx = 0.9;
+        ty = -0.25;
+      } else if (this.pz > 10) {
+        ty = this.vz > 0 ? -0.45 : 0.55;
+      }
     }
 
     const eyeLerp = 1 - Math.exp(-12 * dt);
@@ -1463,8 +3364,39 @@ export class MeziuGameEngine {
   }
 
   private updateHintPrompt(): void {
-    if (this.gateUnlocked || this.hatchPhase === 'wobble') {
+    if (this.lv1GateTransitionTimer > 0 || this.hatchPhase === 'wobble') {
       this.hintPrompt = null;
+      return;
+    }
+
+    if (this.currentLevel === 2) {
+      if (this.bossDefeatTimer > 0) {
+        this.hintPrompt = `Giáp Sắt 1.3 đã bị đánh bại! Slow-motion (${Math.ceil(this.bossDefeatTimer)}s)...`;
+        return;
+      }
+      if (this.bossIntroTimer > 0) {
+        this.hintPrompt = `Đang giới thiệu Boss Giáp Sắt 1.3 (${Math.ceil(this.bossIntroTimer)}s) — Di chuyển & tấn công tạm khóa!`;
+        return;
+      }
+      if (this.px <= LV2_RETURN_PORTAL_X + 75) {
+        this.hintPrompt = 'Cổng quay lại Màn 1 · Đi tiếp sang trái để trở về Level 1';
+      } else if (this.worldSword.active && Math.abs(this.px - this.worldSword.x) < 120) {
+        this.hintPrompt = 'Bước tới để nhặt Kiếm Xương Cổ!';
+      } else if (this.boss && this.boss.phase !== 'defeated') {
+        if (this.bossLaser.charging) {
+          this.hintPrompt = 'CẢNH BÁO LASER! Nấp sau cây dừa hoặc nhảy [Space] né tia ngắm!';
+        } else if (this.boss.state === 'tail_smash') {
+          this.hintPrompt = 'Động đất quất đuôi! Né bóng đá rơi hoặc dùng Kiếm [J] chém vỡ!';
+        } else if (this.hasSword) {
+          this.hintPrompt = 'Giữ Lên/Xuống/Trái/Phải + [J] để chém 4 hướng · [G] Ném kiếm!';
+        } else {
+          this.hintPrompt = 'Nhặt Kiếm Xương hoặc né đòn Giáp Sắt 1.3!';
+        }
+      } else if (this.bossDefeated) {
+        this.hintPrompt = 'Cổng đông đã mở! Đi sang phải để hoàn thành Màn 2!';
+      } else {
+        this.hintPrompt = null;
+      }
       return;
     }
 
@@ -1486,12 +3418,16 @@ export class MeziuGameEngine {
       this.hintPrompt = 'Bấm [K] 2 lần liên tiếp (Quất đuôi) vào cây dừa!';
     } else if (Math.abs(this.px - STATUE_X) < 75) {
       this.hintPrompt = 'Bấm [J] để kiểm tra Tượng Khủng Long';
-    } else if (Math.abs(this.px - BOOK_X) < 75) {
-      this.hintPrompt = 'Bấm [J] để đọc Cuốn Sách Cũ';
-    } else if (Math.abs(this.px - GATE_X) < 110) {
-      this.hintPrompt = canUnlockGate(this.inventory)
-        ? 'Đang có Chìa khóa — chạm hoặc bấm [J] để mở cổng!'
-        : 'Cánh cổng bị khóa · Cần Chìa khóa từ cây dừa bên trái';
+    } else if (Math.abs(this.px - BOOK_X) < 85 && !this.inventory.includes('book')) {
+      this.hintPrompt = 'Bước tới để nhặt Cuốn Sách Cổ (bấm [E] để đọc)';
+    } else if (Math.abs(this.px - GATE_X) < 130) {
+      if (this.gateUnlocked) {
+        this.hintPrompt = 'Cửa hầm đã mở — bước vào cổng đá để sang Level 2!';
+      } else {
+        this.hintPrompt = canUnlockGate(this.inventory)
+          ? 'Đang có Chìa khóa — chạm hoặc bấm [J] để mở cổng đá!'
+          : 'Cánh cổng bị khóa · Cần Chìa khóa từ cây dừa bên trái';
+      }
     } else if (this.px > BRIDGE_START_X - 40 && this.px < BRIDGE_END_X + 20) {
       this.hintPrompt = 'Đi đúng giữa ván cầu gỗ kẻo rơi xuống vực!';
     } else {
@@ -1500,17 +3436,20 @@ export class MeziuGameEngine {
   }
 
   private updateAmbientWorld(dt: number): void {
-    // Drifting clouds
+    const worldW = this.getActiveWorldWidth();
     for (const c of this.clouds) {
       c.x += c.speed * this.windDir * dt;
-      if (c.x > WORLD_WIDTH + 260) c.x = -280;
-      if (c.x < -300) c.x = WORLD_WIDTH + 240;
+      if (c.x > worldW + 260) c.x = -280;
+      if (c.x < -300) c.x = worldW + 240;
     }
 
-    const activeCombatAllowed = this.state === 'playing' && this.hatchPhase !== 'wobble' && !this.gateUnlocked;
+    const activeCombatAllowed =
+      this.currentLevel === 1 &&
+      this.state === 'playing' &&
+      this.hatchPhase !== 'wobble' &&
+      this.lv1GateTransitionTimer <= 0;
     const activeAttackers = this.pterodactyls.filter((pt) => !pt.isSilhouette && pt.phase !== 'cruise').length;
 
-    // Flying & Attacking Pterodactyls
     for (let i = this.pterodactyls.length - 1; i >= 0; i--) {
       const p = this.pterodactyls[i];
       p.flapPhase += p.flapSpeed * dt;
@@ -1519,7 +3458,6 @@ export class MeziuGameEngine {
 
       if (p.isSilhouette || p.phase === 'cruise') {
         p.x += p.speed * dt;
-        // 1/6 aggro check per foreground bird when entering strike zone near Meziu Rex
         if (
           activeCombatAllowed &&
           !p.isSilhouette &&
@@ -1532,18 +3470,17 @@ export class MeziuGameEngine {
           p.aggroRolled = true;
           if (rollPterodactylAggro(Math.random())) {
             p.phase = 'telegraph';
-            p.telegraphTimer = PTERODACTYL_TELEGRAPH_SEC; // 1.0s warning `!!`
+            p.telegraphTimer = PTERODACTYL_TELEGRAPH_SEC;
             p.flapSpeed = 10.5;
             this.sound.playPteroWarning();
           }
         }
 
-        if (p.x > WORLD_WIDTH + 240 || p.x < -260) {
+        if (p.x > worldW + 240 || p.x < -260) {
           this.pterodactyls.splice(i, 1);
         }
       } else if (p.phase === 'telegraph') {
-        // Hover & track slightly above arena for 1s with crisp `!!` alert
-        const hoverX = clamp(this.px + (p.x >= this.px ? 70 : -70), 90, WORLD_WIDTH - 90);
+        const hoverX = clamp(this.px + (p.x >= this.px ? 70 : -70), 90, worldW - 90);
         p.x += (hoverX - p.x) * Math.min(1, dt * 4);
         p.y += (140 - p.y) * Math.min(1, dt * 5);
         p.telegraphTimer -= dt;
@@ -1561,14 +3498,13 @@ export class MeziuGameEngine {
             p.x = p.attackStartX;
             p.y = p.attackStartY;
           } else if (p.attackPattern === 'diag_lr') {
-            p.attackStartX = clamp(this.px - 260, 70, WORLD_WIDTH - 240);
+            p.attackStartX = clamp(this.px - 260, 70, worldW - 240);
             p.attackStartY = 92;
             p.x = p.attackStartX;
             p.y = p.attackStartY;
             p.speed = Math.abs(p.speed);
           } else {
-            // 'diag_rl'
-            p.attackStartX = clamp(this.px + 260, 240, WORLD_WIDTH - 70);
+            p.attackStartX = clamp(this.px + 260, 240, worldW - 70);
             p.attackStartY = 92;
             p.x = p.attackStartX;
             p.y = p.attackStartY;
@@ -1585,7 +3521,6 @@ export class MeziuGameEngine {
 
         if (p.attackPattern === 'vertical') {
           p.x = p.attackStartX;
-          // Dive straight down to road level at t=0.68 then pull up slightly
           if (t < 0.72) {
             const k = t / 0.72;
             p.y = p.attackStartY + (p.attackTargetY - 26 - p.attackStartY) * (k * k);
@@ -1594,7 +3529,6 @@ export class MeziuGameEngine {
             p.y = (p.attackTargetY - 26) - k * 46;
           }
         } else {
-          // Smooth diagonal arc across Rex's horizontal lane
           const dir = p.attackPattern === 'diag_lr' ? 1 : -1;
           const endX = p.attackTargetX + dir * 240;
           p.x = p.attackStartX + (endX - p.attackStartX) * t;
@@ -1606,7 +3540,6 @@ export class MeziuGameEngine {
 
         const pteroZ = Math.max(0, (p.attackTargetY - 18) - p.y);
 
-        // Check bite collision against Meziu Rex during strike window
         if (
           activeCombatAllowed &&
           !p.didHitThisPass &&
@@ -1628,7 +3561,7 @@ export class MeziuGameEngine {
             this.playerBitesTaken = biteRes.nextBites;
             this.invulnTimer = 1.15;
             this.hitFlashTimer = 0.2;
-            this.trauma = Math.min(1, this.trauma + 0.52);
+            this.shake(0.28, 0.24);
             this.sound.playRexBiteHurt();
 
             if (biteRes.defeated) {
@@ -1642,7 +3575,6 @@ export class MeziuGameEngine {
 
         if (p.attackProgress >= 1) {
           if (!p.didHitThisPass) {
-            // Missed! Fly back high into the sky and re-select one of 3 attack directions!
             p.phase = 'ascend';
             p.flapSpeed = 9.5;
           } else {
@@ -1652,7 +3584,7 @@ export class MeziuGameEngine {
           }
         }
       } else if (p.phase === 'ascend') {
-        const targetHighX = clamp(this.px + (p.x >= this.px ? 55 : -55), 100, WORLD_WIDTH - 100);
+        const targetHighX = clamp(this.px + (p.x >= this.px ? 55 : -55), 100, worldW - 100);
         p.x += (targetHighX - p.x) * Math.min(1, dt * 3.2);
         p.y -= 240 * dt;
         if (p.y <= 98) {
@@ -1667,13 +3599,13 @@ export class MeziuGameEngine {
     this.pteroSpawnTimer -= dt;
     if (this.pteroSpawnTimer <= 0 && this.pterodactyls.length < 6) {
       this.pteroSpawnTimer = 3.2 + Math.random() * 3.0;
-      const isSil = Math.random() < 0.3;
+      const isSil = this.currentLevel === 2 ? true : Math.random() < 0.3;
       const y = isSil ? 60 + Math.random() * 105 : 115 + Math.random() * 125;
       const depthScale = isSil ? 0.28 + Math.random() * 0.12 : 0.48 + Math.random() * 0.14;
       const spawnFromLeft = Math.random() < 0.5;
       const spawnX = spawnFromLeft
         ? Math.max(-160, this.camX - 120)
-        : Math.min(WORLD_WIDTH + 160, this.camX + 1400);
+        : Math.min(worldW + 160, this.camX + 1400);
       const speedMag = isSil ? 35 + Math.random() * 18 : 65 + Math.random() * 35;
       this.pterodactyls.push(
         this.createPterodactyl({
@@ -1690,13 +3622,12 @@ export class MeziuGameEngine {
       );
     }
 
-    // Distant rising smoke / canyon mist wisps ("bụi khói phía xa")
     this.smokeSpawnTimer -= dt;
     if (this.smokeSpawnTimer <= 0) {
       this.smokeSpawnTimer = 0.55;
-      const smokeSpots = [340, 560, 1180, 1400, 1980];
+      const smokeSpots = this.currentLevel === 2 ? [450, 980, 1650, 2320, 3100] : [340, 560, 1180, 1400, 1980];
       const sx = smokeSpots[Math.floor(Math.random() * smokeSpots.length)] + (Math.random() - 0.5) * 90;
-      const isAbyssMist = sx > BRIDGE_START_X && sx < BRIDGE_END_X;
+      const isAbyssMist = this.currentLevel === 1 && sx > BRIDGE_START_X && sx < BRIDGE_END_X;
       this.spawnParticle({
         kind: 'smoke',
         x: sx,
@@ -1722,14 +3653,13 @@ export class MeziuGameEngine {
         continue;
       }
       if (p.kind === 'leaf' || p.kind === 'feather') {
-        // Gentle fluttering sinusoidal fall
         p.vx += Math.sin(this.simTime * 5 + p.rot) * 45 * dt;
         p.vx *= 0.985;
         p.vy = Math.min(85, p.vy + 35 * dt);
         p.x += p.vx * dt;
         p.y += p.vy * dt;
         p.rot += p.vrot * dt;
-      } else if (p.kind === 'shell') {
+      } else if (p.kind === 'shell' || p.kind === 'rock') {
         p.vy += 640 * dt;
         p.x += p.vx * dt;
         p.y += p.vy * dt;
@@ -1755,8 +3685,7 @@ export class MeziuGameEngine {
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
 
-    // Fill atmospheric base
-    ctx.fillStyle = '#5f6a5c';
+    ctx.fillStyle = this.currentLevel === 2 ? '#232824' : '#5f6a5c';
     ctx.fillRect(0, 0, this.viewW, this.viewH);
 
     if (!this.assets) {
@@ -1769,72 +3698,214 @@ export class MeziuGameEngine {
     }
 
     const worldScale = this.viewH / WORLD_HEIGHT;
-    const shakeMag = this.trauma * this.trauma * 12;
+    const worldW = this.getActiveWorldWidth();
+
+    // CameraShake calculation (explicit shake + decaying trauma)
+    const activeShakeMag =
+      this.shakeTimer > 0 && this.shakeDuration > 0
+        ? this.shakeMagnitude * (this.shakeTimer / this.shakeDuration) * 26
+        : 0;
+    const shakeMag = Math.max(activeShakeMag, this.trauma * this.trauma * 12);
     const shakeX = shakeMag * (Math.random() * 2 - 1);
     const shakeY = shakeMag * (Math.random() * 2 - 1);
 
+    const viewWorldW = WORLD_HEIGHT * (this.viewW / this.viewH);
+    const zoom = this.camZoom;
+
     ctx.save();
     ctx.scale(worldScale, worldScale);
-    ctx.translate(-this.camX + shakeX, shakeY);
 
-    // 1. Stitched & cleaned seamless background panorama (visible slice only for crisp 60fps performance)
-    const viewWorldW = WORLD_HEIGHT * (this.viewW / this.viewH);
-    const sx = clamp(Math.floor(this.camX - 16), 0, WORLD_WIDTH - 1);
-    const sw = clamp(Math.ceil(viewWorldW + 32), 1, WORLD_WIDTH - sx);
-    ctx.drawImage(this.assets.panorama, sx, 0, sw, WORLD_HEIGHT, sx, 0, sw, WORLD_HEIGHT);
-
-    // 2. Distant smoke wisps behind mid-sky
-    this.renderParticlesByKind(ctx, 'smoke');
-
-    // 3. Drifting Clouds & Flying Pterodactyls
-    this.renderSkyEntities(ctx);
-
-    // 4. Interactive Left Palm Tree (swaying + hit shake + canopy golden glint!)
-    this.renderLeftPalmTree(ctx);
-
-    // 5. Golden portal inside Ancient Stone Gate when unlocked
-    if (this.gateUnlocked || this.gateOpenProgress > 0) {
-      this.renderGatePortalEffect(ctx);
+    // Apply cinematic camera zoom centered around focus point
+    if (Math.abs(zoom - 1) > 0.002) {
+      const centerScreenX = viewWorldW * 0.5;
+      const centerScreenY = WORLD_HEIGHT * 0.5;
+      const focusWorldX = this.camX + centerScreenX;
+      ctx.translate(centerScreenX + shakeX, centerScreenY + shakeY);
+      ctx.scale(zoom, zoom);
+      ctx.translate(-focusWorldX, -this.camFocusY);
+    } else {
+      ctx.translate(-this.camX + shakeX, shakeY);
     }
 
-    // 6. Subtle highlight glint on Dino Statue & Old Book
-    this.renderLandmarkHighlights(ctx);
+    // 1. Panorama (Level 1 vs Level 2)
+    const visibleW = viewWorldW / zoom;
+    const centerWorldX = this.camX + viewWorldW * 0.5;
+    const sx = clamp(Math.floor(centerWorldX - visibleW * 0.5 - 32), 0, worldW - 1);
+    const sw = clamp(Math.ceil(visibleW + 64), 1, worldW - sx);
+    const pano = this.currentLevel === 2 ? this.assets.lv2Panorama : this.assets.panorama;
+    ctx.drawImage(pano, sx, 0, sw, WORLD_HEIGHT, sx, 0, sw, WORLD_HEIGHT);
 
-    // 7. Depth-sorted actors & items (Eggshell, World Items, Meziu Rex)
+    // 2. Distant smoke wisps
+    this.renderParticlesByKind(ctx, 'smoke');
+
+    // 3. Sky entities (Clouds & Pterodactyls)
+    this.renderSkyEntities(ctx);
+
+    if (this.currentLevel === 1) {
+      this.renderLeftPalmTree(ctx);
+      this.renderLevel1GatePortal(ctx);
+      this.renderLandmarkHighlights(ctx);
+    } else {
+      this.renderLevel2Atmosphere(ctx, sx, sw, false);
+      this.renderLevel2Gates(ctx);
+      this.renderBossRockShadows(ctx);
+    }
+
+    // Depth-sorted actors & items
     this.renderDepthSortedActors(ctx);
 
-    // 8. Foreground particles (dust, leaves, feathers, shell chips, sparkles, tail-whip rings)
+    // Level 2 Cyber Boss Laser Beam
+    if (this.currentLevel === 2 && this.bossLaser.active) {
+      this.renderBossLaser(ctx);
+    }
+
+    // Foreground particles
     this.renderParticlesByKind(ctx, 'dust');
     this.renderParticlesByKind(ctx, 'shell');
+    this.renderParticlesByKind(ctx, 'rock');
     this.renderParticlesByKind(ctx, 'leaf');
     this.renderParticlesByKind(ctx, 'feather');
     this.renderParticlesByKind(ctx, 'sparkle');
     this.renderParticlesByKind(ctx, 'ring');
 
-    // 9. Diegetic speech bubble above character / landmark
+    // Foreground volumetric mist & dust motes in Level 2
+    if (this.currentLevel === 2) {
+      this.renderLevel2Atmosphere(ctx, sx, sw, true);
+    }
+
+    // Diegetic speech bubble
     if (this.dialogue && this.state === 'playing') {
       this.renderWorldDialogue(ctx, this.dialogue);
     }
 
     ctx.restore();
+
+    // Screen-space cinematic letterbox & plaque during 25s Boss Intro or 15s Slow-Mo Boss Defeat
+    if (
+      this.currentLevel === 2 &&
+      (this.bossIntroTimer > 0 || this.bossDefeatTimer > 0) &&
+      this.state === 'playing'
+    ) {
+      this.renderBossIntroOverlay(ctx);
+    }
+
+    ctx.restore();
+  }
+
+  private ensureAtmosphereSprites(): void {
+    if (!this.godRaySprite) {
+      const gr = document.createElement('canvas');
+      gr.width = 340;
+      gr.height = 615;
+      const gCtx = gr.getContext('2d')!;
+      const grad = gCtx.createLinearGradient(45, 0, 260, 610);
+      grad.addColorStop(0, 'rgba(253, 230, 168, 0.22)');
+      grad.addColorStop(0.55, 'rgba(186, 210, 175, 0.12)');
+      grad.addColorStop(1, 'rgba(186, 210, 175, 0)');
+      gCtx.fillStyle = grad;
+      gCtx.beginPath();
+      gCtx.moveTo(0, 0);
+      gCtx.lineTo(140, 0);
+      gCtx.lineTo(335, 612);
+      gCtx.lineTo(105, 612);
+      gCtx.closePath();
+      gCtx.fill();
+      this.godRaySprite = gr;
+    }
+    if (!this.fogPuffSprite) {
+      const fp = document.createElement('canvas');
+      fp.width = 256;
+      fp.height = 96;
+      const fCtx = fp.getContext('2d')!;
+      fCtx.save();
+      fCtx.translate(128, 48);
+      fCtx.scale(1, 48 / 128);
+      const fGrad = fCtx.createRadialGradient(0, 0, 8, 0, 0, 128);
+      fGrad.addColorStop(0, 'rgba(186, 198, 178, 0.22)');
+      fGrad.addColorStop(0.55, 'rgba(138, 152, 134, 0.12)');
+      fGrad.addColorStop(1, 'rgba(138, 152, 134, 0)');
+      fCtx.fillStyle = fGrad;
+      fCtx.beginPath();
+      fCtx.arc(0, 0, 128, 0, Math.PI * 2);
+      fCtx.fill();
+      fCtx.restore();
+      this.fogPuffSprite = fp;
+    }
+  }
+
+  private renderLevel2Atmosphere(
+    ctx: CanvasRenderingContext2D,
+    startX: number,
+    spanW: number,
+    foreground: boolean
+  ): void {
+    this.ensureAtmosphereSprites();
+    const t = this.simTime;
+
+    if (!foreground) {
+      // Volumetric angled God-Rays streaming between citadel ruins
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const rayCenters = [240, 680, 1140, 1600, 1960];
+      for (let i = 0; i < rayCenters.length; i++) {
+        const rx = rayCenters[i];
+        if (rx < startX - 320 || rx > startX + spanW + 320) continue;
+        const sway = Math.sin(t * 0.45 + i * 1.3) * 18;
+        ctx.globalAlpha = 0.55 + 0.22 * Math.sin(t * 0.8 + i);
+        ctx.drawImage(this.godRaySprite!, rx - 45 + sway, 0);
+      }
+      ctx.restore();
+    } else {
+      // Drifting low-ground volumetric mist & suspended golden dust motes
+      ctx.save();
+      for (let i = 0; i < 8; i++) {
+        const speed = 22 + (i % 3) * 9;
+        const fogX = ((i * 360 + t * speed) % (LV2_WORLD_WIDTH + 500)) - 250;
+        if (fogX < startX - 360 || fogX > startX + spanW + 360) continue;
+        const fogY = 472 + Math.sin(t * 0.6 + i) * 14 + (i % 2) * 34;
+        const radX = 210 + (i % 3) * 55;
+        const radY = 48 + (i % 2) * 18;
+        ctx.globalAlpha = 0.72;
+        ctx.drawImage(this.fogPuffSprite!, fogX - radX, fogY - radY, radX * 2, radY * 2);
+      }
+
+      // Floating glowing dust motes catching light
+      for (let i = 0; i < 14; i++) {
+        const mx = ((i * 215 + t * (16 + (i % 4) * 5)) % LV2_WORLD_WIDTH);
+        if (mx < startX - 40 || mx > startX + spanW + 40) continue;
+        const my = 180 + ((i * 97) % 340) + Math.sin(t * 1.4 + i) * 14;
+        const a = 0.24 + 0.2 * Math.sin(t * 2.2 + i * 1.7);
+        ctx.fillStyle = i % 3 === 0 ? `rgba(253, 224, 71, ${a})` : `rgba(226, 232, 210, ${a * 0.85})`;
+        ctx.beginPath();
+        ctx.arc(mx, my, 1.8 + (i % 3) * 0.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  private renderBossIntroOverlay(ctx: CanvasRenderingContext2D): void {
+    const barH = Math.round(this.viewH * 0.085);
+    ctx.save();
+    ctx.fillStyle = 'rgba(10, 12, 10, 0.88)';
+    ctx.fillRect(0, 0, this.viewW, barH);
+    ctx.fillRect(0, this.viewH - barH, this.viewW, barH);
     ctx.restore();
   }
 
   private renderSkyEntities(ctx: CanvasRenderingContext2D): void {
     const assets = this.assets!;
 
-    // Clouds
     for (const c of this.clouds) {
       const sprite = assets.clouds[c.variant % assets.clouds.length];
       ctx.save();
-      ctx.globalAlpha = c.alpha;
+      ctx.globalAlpha = c.alpha * (this.currentLevel === 2 ? 0.55 : 1);
       ctx.translate(c.x, c.y);
       ctx.scale(c.scale, c.scale);
       ctx.drawImage(sprite, -sprite.width / 2, -sprite.height / 2);
       ctx.restore();
     }
 
-    // Pterodactyls (ambient + diving attackers with !! warning badge, NO HP bar)
     for (const p of this.pterodactyls) {
       const isCombative = !p.isSilhouette && p.phase !== 'cruise';
       const bobY = isCombative ? 0 : Math.sin(this.simTime * p.bobFreq + p.flapPhase) * p.bobAmp;
@@ -1877,7 +3948,6 @@ export class MeziuGameEngine {
       }
       ctx.restore();
 
-      // Render bold crisp "!!" warning badge for 1s before diving (and swoop aura while diving)
       if (p.phase === 'telegraph') {
         const pulse = 1 + Math.sin(this.simTime * 22) * 0.14;
         ctx.save();
@@ -1910,7 +3980,6 @@ export class MeziuGameEngine {
   }
 
   private renderLeftPalmTree(ctx: CanvasRenderingContext2D): void {
-    // Pulsing golden glint inside the left palm tree's canopy before looting
     if (!this.leftTreeLooted) {
       const pulse = 0.55 + Math.sin(this.simTime * 4.2) * 0.35;
       const shakeX = this.leftTreeShake > 0 ? Math.sin(this.simTime * 46) * 8 * this.leftTreeShake : 0;
@@ -1940,29 +4009,194 @@ export class MeziuGameEngine {
     }
   }
 
-  private renderGatePortalEffect(ctx: CanvasRenderingContext2D): void {
-    const open = this.gateOpenProgress;
-    const gx = GATE_X + 18 + (this.gateShake > 0 ? Math.sin(this.simTime * 40) * 4 * this.gateShake : 0);
-    const gy = GATE_Y - 62;
+  private renderSubtleGateLight(
+    ctx: CanvasRenderingContext2D,
+    archCx: number,
+    topY: number,
+    bottomY: number,
+    strength: number
+  ): void {
+    if (strength <= 0.02) return;
+    const h = bottomY - topY;
+    const midY = topY + h * 0.52;
+    const pulse = 0.74 + Math.sin(this.simTime * 2.9) * 0.22;
+    const alphaScale = strength * pulse;
 
     ctx.save();
-    const glowR = 45 + open * 85;
-    const grad = ctx.createRadialGradient(gx, gy, 4, gx, gy, glowR);
-    grad.addColorStop(0, `rgba(254, 243, 199, ${0.88 * open})`);
-    grad.addColorStop(0.45, `rgba(245, 158, 11, ${0.52 * open})`);
-    grad.addColorStop(1, 'rgba(245, 158, 11, 0)');
-    ctx.fillStyle = grad;
+    ctx.globalCompositeOperation = 'lighter';
+
+    // 1. Subtle soft ambient aura fading cleanly to transparent (never an opaque orange slab)
+    const aura = ctx.createRadialGradient(archCx, midY, 2, archCx, midY, 44);
+    aura.addColorStop(0, `rgba(254, 249, 195, ${0.34 * alphaScale})`);
+    aura.addColorStop(0.45, `rgba(253, 224, 71, ${0.14 * alphaScale})`);
+    aura.addColorStop(1, 'rgba(253, 224, 71, 0)');
+    ctx.fillStyle = aura;
+    ctx.fillRect(archCx - 48, topY - 8, 96, h + 16);
+
+    // 2. Delicate vertical light seam & faint diagonal sunbeam rays
+    const seamGrad = ctx.createLinearGradient(archCx, topY, archCx, bottomY);
+    seamGrad.addColorStop(0, 'rgba(254, 249, 195, 0)');
+    seamGrad.addColorStop(0.22, `rgba(254, 249, 195, ${0.42 * alphaScale})`);
+    seamGrad.addColorStop(0.65, `rgba(254, 240, 138, ${0.34 * alphaScale})`);
+    seamGrad.addColorStop(1, 'rgba(254, 240, 138, 0)');
+
+    ctx.fillStyle = seamGrad;
     ctx.beginPath();
-    ctx.arc(gx, gy, glowR, 0, Math.PI * 2);
+    ctx.ellipse(archCx, midY, 5.5, h * 0.46, 0, 0, Math.PI * 2);
     ctx.fill();
+
+    // Subtle soft diagonal light rays fanning inside the doorway
+    const rayGrad = ctx.createLinearGradient(archCx, topY + 6, archCx, bottomY);
+    rayGrad.addColorStop(0, `rgba(254, 243, 199, ${0.16 * alphaScale})`);
+    rayGrad.addColorStop(1, 'rgba(254, 243, 199, 0)');
+    ctx.fillStyle = rayGrad;
+    ctx.beginPath();
+    ctx.moveTo(archCx - 7, topY + 8);
+    ctx.lineTo(archCx + 7, topY + 8);
+    ctx.lineTo(archCx + 24, bottomY - 4);
+    ctx.lineTo(archCx - 24, bottomY - 4);
+    ctx.closePath();
+    ctx.fill();
+
+    // 3. Small gently pulsing & drifting glowing particles strictly within the stone gate area
+    for (let i = 0; i < 7; i++) {
+      const cycle = (this.simTime * (0.24 + (i % 3) * 0.06) + i * 0.17) % 1;
+      const py = bottomY - 10 - cycle * (h - 18);
+      const px = archCx + Math.sin(this.simTime * 1.9 + i * 2.1) * (10 + (i % 3) * 7);
+      const fade = Math.sin(cycle * Math.PI);
+      const twinkle = 0.55 + Math.sin(this.simTime * 5.2 + i * 1.7) * 0.45;
+      const r = 1.4 + (i % 2) * 0.9;
+      const pAlpha = fade * twinkle * strength * 0.78;
+      if (pAlpha <= 0.02) continue;
+
+      ctx.fillStyle = `rgba(254, 240, 138, ${pAlpha * 0.45})`;
+      ctx.beginPath();
+      ctx.arc(px, py, r * 2.4, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = `rgba(254, 249, 195, ${pAlpha})`;
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     ctx.restore();
   }
 
+  private renderLevel1GatePortal(ctx: CanvasRenderingContext2D): void {
+    if (this.currentLevel !== 1) return;
+    const assets = this.assets!;
+    const archCx = 2167;
+    const lockY = 448;
+    const topY = 382;
+    const doorBottom = 534;
+
+    // Unlocked Level 1 gate: keep pure original stone gate artwork and show only subtle pulsing light & glowing motes
+    if (this.gateUnlocked && this.gateOpenProgress > 0.02) {
+      this.renderSubtleGateLight(ctx, archCx, topY, doorBottom, this.gateOpenProgress);
+    }
+
+    // Key insertion & rotation animation right at the gate lock
+    if (this.gateUnlocked && this.gateAnimPhase !== 'open') {
+      const keySprite = assets.keyItem;
+      if (this.gateAnimPhase === 'key_insert') {
+        const p = clamp(this.gateAnimTimer / 0.34, 0, 1);
+        ctx.save();
+        ctx.translate(archCx - 64 * (1 - p), lockY - 22 * (1 - p));
+        ctx.drawImage(keySprite, -22, -18, 44, 36);
+        ctx.restore();
+      } else if (this.gateAnimPhase === 'key_turn') {
+        const p = clamp(this.gateAnimTimer / 0.56, 0, 1);
+        ctx.save();
+        ctx.translate(archCx, lockY);
+        ctx.rotate(p * Math.PI * 0.72);
+        ctx.drawImage(keySprite, -22, -18, 44, 36);
+        ctx.restore();
+      }
+    }
+  }
+
+  private renderLv2CoverObstacle(ctx: CanvasRenderingContext2D, obs: Lv2CoverObstacle): void {
+    const assets = this.assets!;
+    if (obs.kind !== 'palm') return;
+    if (obs.status === 'destroyed' && obs.fallAlpha <= 0) return;
+
+    const palmSprite = obs.variant === 0 ? assets.palmLeft : assets.palmRight;
+    const rootRatio = obs.variant === 0 ? assets.palmLeftRootRatio : assets.palmRightRootRatio;
+    const pw = obs.variant === 0 ? 236 : 196;
+    const ph = obs.variant === 0 ? 304 : 284;
+    const drawOffsetX = -pw * rootRatio;
+
+    ctx.save();
+    ctx.globalAlpha = obs.status === 'destroyed' ? obs.fallAlpha : 1;
+
+    // Ground trunk shadow centered directly under the palm roots
+    if (obs.status === 'standing') {
+      ctx.fillStyle = 'rgba(10, 15, 10, 0.42)';
+      ctx.beginPath();
+      ctx.ellipse(obs.x, obs.y + 4, 34, 11, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.translate(obs.x, obs.y + 6);
+    if (obs.status !== 'standing') {
+      ctx.rotate(obs.fallAngle);
+    }
+
+    // Whole crisp hand-drawn palm tree with zero wind-sway slicing
+    ctx.drawImage(palmSprite, drawOffsetX, -ph + 10, pw, ph);
+
+    ctx.restore();
+  }
+
+  private renderLevel2Gates(ctx: CanvasRenderingContext2D): void {
+    if (this.currentLevel !== 2) return;
+
+    // 1. Left Return Gate (always open cleanly over artwork's left archway)
+    const lx = 68;
+    ctx.save();
+    ctx.fillStyle = 'rgba(20, 26, 22, 0.85)';
+    ctx.strokeStyle = '#fcd34d';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.roundRect(lx - 42, 214, 84, 22, 6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#fef3c7';
+    ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('◀ Về Màn 1', lx, 229);
+    ctx.restore();
+
+    // 2. Right Citadel Gate (x = 2025): keep pure artwork and emit subtle pulsing light once Boss is defeated
+    if (this.bossDefeated && this.lv2ExitGateOpenProgress > 0.02) {
+      this.renderSubtleGateLight(ctx, LV2_EXIT_GATE_X, 304, 434, this.lv2ExitGateOpenProgress);
+    }
+  }
+
+  private renderBossRockShadows(ctx: CanvasRenderingContext2D): void {
+    for (const r of this.bossRocks) {
+      if (!r.active) continue;
+      const warn = r.mode === 'falling' && r.z > 25;
+      const shScale = clamp(1 - r.z / 520, 0.45, 1.15);
+      ctx.save();
+      ctx.fillStyle = warn ? 'rgba(239, 68, 68, 0.34)' : 'rgba(12, 18, 12, 0.42)';
+      ctx.beginPath();
+      ctx.ellipse(r.x, r.y + 4, r.radius * shScale, r.radius * 0.36 * shScale, 0, 0, Math.PI * 2);
+      ctx.fill();
+      if (warn) {
+        ctx.strokeStyle = 'rgba(252, 165, 165, 0.78)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
   private renderLandmarkHighlights(ctx: CanvasRenderingContext2D): void {
-    // Subtle interactive cue ring on Statue & Book when Meziu Rex is nearby
     const targets = [
       { x: STATUE_X, y: STATUE_Y - 26, active: Math.abs(this.px - STATUE_X) < 85 },
-      { x: BOOK_X, y: BOOK_Y - 12, active: Math.abs(this.px - BOOK_X) < 85 },
+      { x: BOOK_X, y: BOOK_Y - 12, active: !this.inventory.includes('book') && Math.abs(this.px - BOOK_X) < 85 },
     ];
     for (const t of targets) {
       if (!t.active) continue;
@@ -1981,24 +4215,50 @@ export class MeziuGameEngine {
     type DrawCmd = { sortY: number; draw: () => void };
     const queue: DrawCmd[] = [];
 
-    // 1. Egg / Fading Cracked Eggshell
-    if (this.hatchPhase !== 'done' && this.eggAlpha > 0) {
+    if (this.currentLevel === 1 && this.hatchPhase !== 'done' && this.eggAlpha > 0) {
       queue.push({
         sortY: START_Y - 2,
         draw: () => this.renderEggshell(ctx),
       });
     }
 
-    // 2. Dropped World Items (Key & Bulb)
     for (const item of this.worldItems) {
-      if (item.collected) continue;
+      if (item.collected || item.level !== this.currentLevel) continue;
       queue.push({
         sortY: item.y,
         draw: () => this.renderWorldItem(ctx, item),
       });
     }
 
-    // 3. Meziu Rex (hidden while egg is still wobbling pre-hatch!)
+    if (this.worldSword.active && this.worldSword.level === this.currentLevel) {
+      queue.push({
+        sortY: this.worldSword.y,
+        draw: () => this.renderWorldSword(ctx),
+      });
+    }
+
+    if (this.currentLevel === 2) {
+      for (const obs of this.lv2CoverObstacles) {
+        queue.push({
+          sortY: obs.y,
+          draw: () => this.renderLv2CoverObstacle(ctx, obs),
+        });
+      }
+      for (const r of this.bossRocks) {
+        if (!r.active) continue;
+        queue.push({
+          sortY: r.y,
+          draw: () => this.renderBossRock(ctx, r),
+        });
+      }
+      if (this.boss && (this.boss.phase !== 'defeated' || this.bossDefeatTimer > 0)) {
+        queue.push({
+          sortY: this.boss.y,
+          draw: () => this.renderBoss(ctx),
+        });
+      }
+    }
+
     if (this.hatchPhase !== 'idle_egg' && this.hatchPhase !== 'wobble' && this.fallAlpha > 0) {
       queue.push({
         sortY: this.py,
@@ -2023,7 +4283,6 @@ export class MeziuGameEngine {
     ctx.globalAlpha = this.eggAlpha;
     ctx.translate(START_X - 18, START_Y + 4);
 
-    // Shadow
     ctx.fillStyle = 'rgba(15, 20, 14, 0.35)';
     ctx.beginPath();
     ctx.ellipse(0, 0, 32, 9, 0, 0, Math.PI * 2);
@@ -2033,7 +4292,6 @@ export class MeziuGameEngine {
     const scale = 0.72;
     ctx.drawImage(eggSprite, (-eggSprite.width * scale) / 2, -eggSprite.height * scale + 6, eggSprite.width * scale, eggSprite.height * scale);
 
-    // Glowing crack energy during wobble
     if (this.hatchPhase === 'wobble' && this.eggCrackLevel >= 1) {
       ctx.strokeStyle = 'rgba(254, 240, 138, 0.9)';
       ctx.lineWidth = 2.5;
@@ -2047,21 +4305,29 @@ export class MeziuGameEngine {
   }
 
   private renderWorldItem(ctx: CanvasRenderingContext2D, item: WorldItem): void {
-    const sprite = item.id === 'key' ? this.assets!.keyItem : this.assets!.bulbItem;
-    const bob = item.z <= 0.5 ? Math.sin(this.simTime * 4 + (item.id === 'key' ? 0 : 2)) * 4 : 0;
-    const scale = item.id === 'key' ? 0.52 : 0.58;
+    const sprite =
+      item.id === 'key'
+        ? this.assets!.keyItem
+        : item.id === 'bulb'
+          ? this.assets!.bulbItem
+          : this.assets!.oldBook;
+    const bob = item.z <= 0.5 ? Math.sin(this.simTime * 4 + (item.id === 'key' ? 0 : 2)) * 3.5 : 0;
+    const scale = item.id === 'key' ? 0.52 : item.id === 'bulb' ? 0.58 : 0.48;
 
     ctx.save();
-    // Ground shadow
     const shadowScale = clamp(1 - item.z / 260, 0.35, 1);
     ctx.fillStyle = 'rgba(12, 18, 12, 0.35)';
     ctx.beginPath();
     ctx.ellipse(item.x, item.y + 4, 18 * shadowScale, 6 * shadowScale, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Pickup aura
     if (item.z <= 1) {
-      const glowColor = item.id === 'bulb' ? 'rgba(254, 240, 138, 0.45)' : 'rgba(226, 232, 240, 0.32)';
+      const glowColor =
+        item.id === 'bulb'
+          ? 'rgba(254, 240, 138, 0.45)'
+          : item.id === 'book'
+            ? 'rgba(245, 158, 11, 0.38)'
+            : 'rgba(226, 232, 240, 0.32)';
       const grad = ctx.createRadialGradient(item.x, item.y - 16 + bob, 2, item.x, item.y - 16 + bob, 28);
       grad.addColorStop(0, glowColor);
       grad.addColorStop(1, 'rgba(0,0,0,0)');
@@ -2083,32 +4349,347 @@ export class MeziuGameEngine {
     ctx.restore();
   }
 
-  private renderMeziuRex(ctx: CanvasRenderingContext2D): void {
+  private renderWorldSword(ctx: CanvasRenderingContext2D): void {
+    const sw = this.worldSword;
     const assets = this.assets!;
-    let frameIdx = 0;
-
-    if (this.currentAction === 'kick') frameIdx = 2;
-    else if (this.currentAction === 'tailwhip') frameIdx = 3;
-    else if (this.pz > 6) frameIdx = 2;
-    else if (Math.abs(this.vx) > 5 || Math.abs(this.vy) > 5) {
-      frameIdx = this.stepToggle ? 1 : 0;
-    }
-
-    const frame = assets.rexFrames[frameIdx];
-    const eyes = assets.rexEyeCenters[frameIdx];
-    const isMoving = Math.abs(this.vx) > 5 || Math.abs(this.vy) > 5;
-    const walkBob = isMoving && this.pz <= 1 ? Math.abs(Math.sin(this.walkDistAcc * 0.11)) * 3.5 : Math.sin(this.simTime * 2.6) * 1.2;
-
-    const scale = 0.56;
-    const drawW = frame.width * scale;
-    const drawH = frame.height * scale;
 
     ctx.save();
-    // Blink briefly during post-bite invulnerability frames
+    if (sw.state === 'thrown_air') {
+      const idx = Math.floor(this.simTime * 14) % Math.max(1, assets.boneSword.thrown.length - 1);
+      const sprite = assets.boneSword.thrown[idx];
+      const scale = 0.48;
+      ctx.translate(sw.x, sw.y - sw.z - 22);
+      ctx.rotate(sw.rotation);
+      ctx.drawImage(sprite, (-sprite.width * scale) / 2, (-sprite.height * scale) / 2, sprite.width * scale, sprite.height * scale);
+      ctx.restore();
+      return;
+    }
+
+    // Dropped Bone Sword simply lying on the ground — zero shadow, zero dirt mound, zero glow
+    const sprite = assets.boneSword.heldClean;
+    const scale = 0.46;
+    const swW = sprite.width * scale;
+    const swH = sprite.height * scale;
+
+    ctx.translate(sw.x, sw.y - sw.z - 6);
+    ctx.rotate(sw.rotation || 1.36);
+    ctx.drawImage(sprite, -swW * 0.5, -swH * 0.5, swW, swH);
+    ctx.restore();
+  }
+
+  private renderBossRock(ctx: CanvasRenderingContext2D, r: BossRock): void {
+    ctx.save();
+    ctx.translate(r.x, r.y - r.z - r.radius * 0.65);
+    ctx.rotate(r.rotation);
+
+    ctx.fillStyle = '#57534e';
+    ctx.strokeStyle = '#1c1917';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(-r.radius * 0.9, -r.radius * 0.25);
+    ctx.lineTo(-r.radius * 0.45, -r.radius * 0.92);
+    ctx.lineTo(r.radius * 0.52, -r.radius * 0.84);
+    ctx.lineTo(r.radius * 0.96, -r.radius * 0.08);
+    ctx.lineTo(r.radius * 0.62, r.radius * 0.85);
+    ctx.lineTo(-r.radius * 0.55, r.radius * 0.88);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Mineral crag facet
+    ctx.fillStyle = '#78716c';
+    ctx.beginPath();
+    ctx.moveTo(-r.radius * 0.4, -r.radius * 0.6);
+    ctx.lineTo(r.radius * 0.3, -r.radius * 0.52);
+    ctx.lineTo(r.radius * 0.1, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private renderBoss(ctx: CanvasRenderingContext2D): void {
+    const b = this.boss!;
+    const assets = this.assets!;
+    let sprite: HTMLCanvasElement;
+    let rollBallAngle: number | null = null;
+
+    if (b.phase === 'defeated') {
+      sprite = assets.bossPrimal.idle[0];
+    } else if (b.phase === 'transforming' || b.state === 'transform') {
+      const idx = clamp(b.transformStage, 0, assets.bossCyber.transform.length - 1);
+      sprite = assets.bossCyber.transform[idx];
+    } else if (b.phase === 'cyber' && b.state === 'laser_fire') {
+      if (this.bossLaser.charging) sprite = assets.bossCyber.laserCharge;
+      else if (this.bossLaser.firing) sprite = assets.bossCyber.laserFire;
+      else sprite = assets.bossCyber.laserRecoil;
+    } else if (b.state === 'roar') {
+      const idx = Math.floor(b.stateTimer * 6) % assets.bossPrimal.roar.length;
+      sprite = assets.bossPrimal.roar[idx];
+    } else if (b.state === 'tail_smash') {
+      const idx = clamp(
+        Math.floor((b.stateTimer / b.stateDuration) * assets.bossPrimal.tailSmash.length),
+        0,
+        assets.bossPrimal.tailSmash.length - 1
+      );
+      sprite = assets.bossPrimal.tailSmash[idx];
+    } else if (b.state === 'roll_charge') {
+      // Fix head/butt mismatch: windup roll[0] upright -> smooth rolling spiked ball roll[1..2] -> recovery lunge roll[3] upright
+      const rollProg = clamp(b.stateTimer / Math.max(0.01, b.stateDuration), 0, 1);
+      if (rollProg < 0.22) {
+        sprite = assets.bossPrimal.roll[0];
+      } else if (rollProg <= 0.86) {
+        const ballFrames = assets.bossPrimal.roll;
+        const ballIdx = ballFrames.length >= 3 ? (Math.floor(b.stateTimer * 9) % 2) + 1 : 0;
+        sprite = ballFrames[ballIdx];
+        rollBallAngle = b.stateTimer * 12;
+      } else {
+        sprite = assets.bossPrimal.roll[Math.min(3, assets.bossPrimal.roll.length - 1)];
+      }
+    } else if (b.state === 'walk') {
+      if (b.phase === 'cyber') {
+        sprite = assets.bossCyber.gunIdle;
+      } else {
+        const idx = Math.floor(b.animTime * 7) % assets.bossPrimal.walk.length;
+        sprite = assets.bossPrimal.walk[idx];
+      }
+    } else {
+      if (b.phase === 'cyber') {
+        sprite = assets.bossCyber.gunIdle;
+      } else {
+        const idx = Math.floor(b.animTime * 4) % assets.bossPrimal.idle.length;
+        sprite = assets.bossPrimal.idle[idx];
+      }
+    }
+
+    const scale = 0.88;
+    const drawW = sprite.width * scale;
+    const drawH = sprite.height * scale;
+    const dir = b.facingRight ? 1 : -1;
+    const walkBob = b.state === 'walk' && b.phase !== 'defeated' ? Math.abs(Math.sin(b.animTime * 9)) * 4 : 0;
+
+    ctx.save();
+    if (b.phase === 'defeated') {
+      ctx.globalAlpha *= this.bossDefeatAlpha;
+    }
+
+    // Boss ground shadow
+    ctx.fillStyle = 'rgba(10, 14, 10, 0.48)';
+    ctx.beginPath();
+    ctx.ellipse(b.x, b.y + 6, 86, 18, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Skill-specific dynamic radial ground lighting ('lighter')
+    if (b.phase !== 'defeated' && b.state === 'roar') {
+      const roarPulse = 0.55 + Math.sin(this.simTime * 18) * 0.35;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const rGrad = ctx.createRadialGradient(b.x + dir * 52, b.y - 68, 6, b.x + dir * 52, b.y - 68, 128);
+      rGrad.addColorStop(0, `rgba(248, 113, 113, ${0.42 * roarPulse})`);
+      rGrad.addColorStop(0.55, `rgba(249, 115, 22, ${0.2 * roarPulse})`);
+      rGrad.addColorStop(1, 'rgba(249, 115, 22, 0)');
+      ctx.fillStyle = rGrad;
+      ctx.beginPath();
+      ctx.arc(b.x + dir * 52, b.y - 68, 128, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else if (b.phase !== 'defeated' && b.state === 'tail_smash') {
+      const smashProg = clamp(b.stateTimer / b.stateDuration, 0, 1);
+      if (smashProg >= 0.3) {
+        const glowA = Math.sin(((smashProg - 0.3) / 0.7) * Math.PI);
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        const sGrad = ctx.createRadialGradient(b.x + dir * 32, b.y - 14, 10, b.x + dir * 32, b.y - 14, 175);
+        sGrad.addColorStop(0, `rgba(125, 211, 252, ${0.52 * glowA})`);
+        sGrad.addColorStop(0.5, `rgba(251, 191, 36, ${0.34 * glowA})`);
+        sGrad.addColorStop(1, 'rgba(251, 191, 36, 0)');
+        ctx.fillStyle = sGrad;
+        ctx.beginPath();
+        ctx.arc(b.x + dir * 32, b.y - 14, 175, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // Phase 2 Cyber aura ring & transform light
+    if (b.phase === 'cyber' || b.state === 'transform') {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const cGrad = ctx.createRadialGradient(b.x, b.y - 26, 12, b.x, b.y - 26, 130);
+      cGrad.addColorStop(0, 'rgba(56, 189, 248, 0.28)');
+      cGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      ctx.fillStyle = cGrad;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y - 26, 130, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(b.x, b.y + 4, 96, 22, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.translate(b.x, b.y - walkBob);
+    ctx.scale(dir, 1);
+    if (rollBallAngle !== null) {
+      ctx.save();
+      ctx.translate(0, -drawH * 0.44);
+      ctx.rotate(rollBallAngle);
+      ctx.drawImage(sprite, -drawW * 0.5, -drawH * 0.48, drawW, drawH);
+      ctx.restore();
+    } else {
+      ctx.drawImage(sprite, -drawW * 0.5, -drawH + 10, drawW, drawH);
+    }
+
+    // Roar soundwave arcs
+    if (b.phase !== 'defeated' && b.state === 'roar') {
+      const pulse = (b.stateTimer * 2.1) % 1;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.strokeStyle = `rgba(251, 146, 60, ${(1 - pulse) * 0.72})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(drawW * 0.32, -drawH * 0.56, 22 + pulse * 68, -0.75, 0.75);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Crisp custom tail-club smash arc & crater shockwave so Boss tail whip is razor clear
+    if (b.phase !== 'defeated' && b.state === 'tail_smash') {
+      const smashT = clamp(b.stateTimer / b.stateDuration, 0, 1);
+      if (smashT >= 0.32 && smashT <= 0.92) {
+        const arcFade = Math.sin(((smashT - 0.32) / 0.6) * Math.PI);
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = `rgba(56, 189, 248, ${0.75 * arcFade})`;
+        ctx.lineWidth = 14 * arcFade + 4;
+        ctx.beginPath();
+        ctx.ellipse(-6, -34, 118, 42, -0.18, -Math.PI * 0.68, Math.PI * 0.36);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(254, 240, 138, ${0.9 * arcFade})`;
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.ellipse(-6, -34, 114, 38, -0.18, -Math.PI * 0.55, Math.PI * 0.32);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    if (b.hitFlashTimer > 0) {
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.45;
+      ctx.drawImage(sprite, -drawW * 0.5, -drawH + 10, drawW, drawH);
+    }
+    ctx.restore();
+
+    // Boss Nameplate above sprite
+    if (b.phase !== 'defeated') {
+      ctx.save();
+      ctx.font = '800 13px "Bricolage Grotesque", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(18, 22, 18, 0.82)';
+      ctx.beginPath();
+      ctx.roundRect(b.x - 62, b.y - drawH - 22, 124, 22, 6);
+      ctx.fill();
+      ctx.fillStyle = b.phase === 'cyber' ? '#38bdf8' : '#fca5a5';
+      ctx.fillText(b.name, b.x, b.y - drawH - 7);
+      ctx.restore();
+    }
+  }
+
+  private renderBossLaser(ctx: CanvasRenderingContext2D): void {
+    const l = this.bossLaser;
+    const endX = l.hitX ?? (l.originX + l.dir * 1200);
+
+    ctx.save();
+    if (l.charging) {
+      const pulse = 0.45 + Math.sin(this.simTime * 34) * 0.35;
+      ctx.strokeStyle = `rgba(239, 68, 68, ${pulse})`;
+      ctx.lineWidth = 3;
+      ctx.setLineDash([16, 10]);
+      ctx.beginPath();
+      ctx.moveTo(l.originX, l.originY);
+      ctx.lineTo(endX, l.originY);
+      ctx.stroke();
+
+      ctx.globalCompositeOperation = 'lighter';
+      const chargeGrad = ctx.createRadialGradient(l.originX, l.originY, 3, l.originX, l.originY, 44);
+      chargeGrad.addColorStop(0, 'rgba(254, 202, 202, 0.95)');
+      chargeGrad.addColorStop(0.5, 'rgba(239, 68, 68, 0.65)');
+      chargeGrad.addColorStop(1, 'rgba(220, 38, 38, 0)');
+      ctx.fillStyle = chargeGrad;
+      ctx.beginPath();
+      ctx.arc(l.originX, l.originY, 44, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (l.firing) {
+      ctx.globalCompositeOperation = 'lighter';
+
+      // Outer crimson heat halo
+      ctx.strokeStyle = 'rgba(185, 28, 28, 0.45)';
+      ctx.lineWidth = 34;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(l.originX, l.originY);
+      ctx.lineTo(endX, l.originY);
+      ctx.stroke();
+
+      // Vivid razor-sharp red plasma beam
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.92)';
+      ctx.lineWidth = 14;
+      ctx.beginPath();
+      ctx.moveTo(l.originX, l.originY);
+      ctx.lineTo(endX, l.originY);
+      ctx.stroke();
+
+      // Blinding incandescent white-rose core
+      ctx.strokeStyle = '#fff1f2';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(l.originX, l.originY);
+      ctx.lineTo(endX, l.originY);
+      ctx.stroke();
+
+      // Muzzle flare & shock rings
+      const mGrad = ctx.createRadialGradient(l.originX, l.originY, 2, l.originX, l.originY, 38);
+      mGrad.addColorStop(0, '#fff1f2');
+      mGrad.addColorStop(0.45, 'rgba(239, 68, 68, 0.85)');
+      mGrad.addColorStop(1, 'rgba(220, 38, 38, 0)');
+      ctx.fillStyle = mGrad;
+      ctx.beginPath();
+      ctx.arc(l.originX, l.originY, 38, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Crisp impact flare at struck cover palm or gate
+      if (l.appliedTargets.length > 0) {
+        const iGrad = ctx.createRadialGradient(endX, l.originY, 2, endX, l.originY, 42);
+        iGrad.addColorStop(0, '#ffffff');
+        iGrad.addColorStop(0.4, 'rgba(249, 115, 22, 0.9)');
+        iGrad.addColorStop(1, 'rgba(220, 38, 38, 0)');
+        ctx.fillStyle = iGrad;
+        ctx.beginPath();
+        ctx.arc(endX, l.originY, 42, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  private renderMeziuRex(ctx: CanvasRenderingContext2D): void {
+    const assets = this.assets!;
+    const isMoving = Math.abs(this.vx) > 5 || Math.abs(this.vy) > 5;
+    const walkBob =
+      isMoving && this.pz <= 1
+        ? Math.abs(Math.sin(this.walkDistAcc * 0.11)) * 3.5
+        : Math.sin(this.simTime * 2.6) * 1.2;
+
     const invulnBlink = this.invulnTimer > 0 && Math.floor(this.invulnTimer * 18) % 2 === 1 ? 0.48 : 1;
+
+    ctx.save();
     ctx.globalAlpha = this.fallAlpha * invulnBlink;
 
-    // Ground shadow (stays on road while jumping, disappears when falling into abyss)
     if (this.state !== 'gameover') {
       const shScale = clamp(1 - this.pz / 220, 0.42, 1);
       ctx.fillStyle = 'rgba(12, 18, 12, 0.38)';
@@ -2117,7 +4698,6 @@ export class MeziuGameEngine {
       ctx.fill();
     }
 
-    // Tail Whip sweeping wind ribbon around Meziu Rex
     if (this.currentAction === 'tailwhip') {
       const prog = 1 - this.actionTimer / 0.38;
       const fade = Math.max(0, 1 - prog);
@@ -2149,7 +4729,6 @@ export class MeziuGameEngine {
     const dir = this.facingRight ? 1 : -1;
     ctx.scale(dir * this.squashX, this.squashY);
 
-    // Draw flapping golden-olive Dino Wings when 5s Wing Buff is active!
     if (this.wingBuffTimer > 0) {
       const wingAlpha = this.wingBuffTimer < 1.0 ? 0.55 + Math.sin(this.simTime * 22) * 0.35 : 1;
       const flapDeg = Math.sin(this.simTime * (this.pz > 2 ? 20 : 9)) * 0.55 - 0.3;
@@ -2171,7 +4750,21 @@ export class MeziuGameEngine {
       ctx.restore();
     }
 
-    // Draw cleaned Meziu Rex sprite anchored at feet center
+    // Always render 100% original Meziu Rex character design
+    let frameIdx = 0;
+    if (this.currentAction === 'kick') frameIdx = 2;
+    else if (this.currentAction === 'tailwhip') frameIdx = 3;
+    else if (this.pz > 6) frameIdx = 2;
+    else if (isMoving) {
+      frameIdx = this.stepToggle ? 1 : 0;
+    }
+
+    const frame = assets.rexFrames[frameIdx];
+    const eyes = assets.rexEyeCenters[frameIdx];
+    const scale = 0.56;
+    const drawW = frame.width * scale;
+    const drawH = frame.height * scale;
+
     ctx.drawImage(frame, -drawW * 0.52, -drawH + 8, drawW, drawH);
 
     if (this.hitFlashTimer > 0) {
@@ -2182,9 +4775,111 @@ export class MeziuGameEngine {
       ctx.restore();
     }
 
-    // Draw live animated pupils & eyelids on both asymmetrical googly eyes!
     this.renderLiveEyes(ctx, eyes, scale, drawW, drawH);
 
+    // Attach clean Bone Sword onto Rex's hand & draw glowing 4-way slash light
+    const isSwordSlash =
+      this.currentAction === 'slash_right' ||
+      this.currentAction === 'slash_left' ||
+      this.currentAction === 'slash_up' ||
+      this.currentAction === 'slash_down';
+
+    if (this.hasSword && this.currentAction !== 'kick' && this.currentAction !== 'tailwhip') {
+      const swordImg = assets.boneSword.heldClean;
+      const prog =
+        isSwordSlash && this.actionDuration > 0
+          ? clamp(1 - this.actionTimer / this.actionDuration, 0, 1)
+          : 0;
+      const sway = isMoving ? Math.sin(this.walkDistAcc * 0.14) * 0.1 : Math.sin(this.simTime * 3) * 0.03;
+
+      // Tiny T-Rex front claw anchor in local scaled space; heldClean is upright with pommel at (64, 102)
+      const handX = 14;
+      const handY = -34;
+      let swordAngle = 0.56 + sway;
+
+      if (this.currentAction === 'slash_right' || this.currentAction === 'slash_left') {
+        swordAngle = -0.65 + prog * 2.35;
+      } else if (this.currentAction === 'slash_up') {
+        swordAngle = -1.65 + prog * 1.65;
+      } else if (this.currentAction === 'slash_down') {
+        swordAngle = -0.2 + prog * 2.15;
+      }
+
+      ctx.save();
+      ctx.translate(handX, handY);
+      ctx.rotate(swordAngle);
+      const swScale = 0.46;
+      const swW = swordImg.width * swScale;
+      const swH = swordImg.height * swScale;
+      // Anchor bottom grip cleanly inside Rex's claw so blade extends naturally forward/upward
+      ctx.drawImage(swordImg, -swW * 0.5, -swH * 0.8, swW, swH);
+      ctx.restore();
+
+      if (isSwordSlash) {
+        this.renderSwordSlashLight(ctx, this.currentAction, prog);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private renderSwordSlashLight(
+    ctx: CanvasRenderingContext2D,
+    action: ActionType,
+    prog: number
+  ): void {
+    const fade = Math.sin(prog * Math.PI);
+    if (fade <= 0.02) return;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
+
+    let cx = 24;
+    let cy = -36;
+    let rx = 56;
+    let ry = 36;
+    let tilt = 0;
+    let startAng = -Math.PI * 0.55;
+    let endAng = Math.PI * 0.48;
+
+    if (action === 'slash_up') {
+      cx = 10;
+      cy = -62;
+      rx = 52;
+      ry = 34;
+      startAng = -Math.PI * 0.92;
+      endAng = -Math.PI * 0.08;
+    } else if (action === 'slash_down') {
+      cx = 24;
+      cy = -20;
+      rx = 52;
+      ry = 34;
+      startAng = -Math.PI * 0.12;
+      endAng = Math.PI * 0.85;
+    } else {
+      tilt = 0.12;
+    }
+
+    const rGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, 78);
+    rGrad.addColorStop(0, `rgba(253, 224, 71, ${0.42 * fade})`);
+    rGrad.addColorStop(1, 'rgba(253, 224, 71, 0)');
+    ctx.fillStyle = rGrad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 78, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = `rgba(250, 204, 21, ${0.75 * fade})`;
+    ctx.lineWidth = 12 * fade + 3;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, tilt, startAng, endAng);
+    ctx.stroke();
+
+    ctx.strokeStyle = `rgba(255, 251, 235, ${0.95 * fade})`;
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx - 3, ry - 3, tilt, startAng + 0.12, endAng - 0.12);
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -2205,13 +4900,13 @@ export class MeziuGameEngine {
 
     const isPanicked =
       this.state === 'gameover' ||
-      (this.px > BRIDGE_START_X &&
+      (this.currentLevel === 1 &&
+        this.px > BRIDGE_START_X &&
         this.px < BRIDGE_END_X &&
         (this.py < BRIDGE_MIN_Y + 9 || this.py > BRIDGE_MAX_Y - 9));
 
-    const isFierce = this.currentAction === 'kick' || this.currentAction === 'tailwhip' || this.currentAction === 'punch';
+    const isFierce = this.currentAction !== 'idle' && this.currentAction !== 'walk';
 
-    // Pupils
     const bigPupilR = isPanicked ? 1.5 : 2.2;
     const smallPupilR = isPanicked ? 1.1 : 1.65;
 
@@ -2224,13 +4919,11 @@ export class MeziuGameEngine {
     ctx.arc(sx + this.gazeX * 1.4, sy + this.gazeY * 1.3, smallPupilR, 0, Math.PI * 2);
     ctx.fill();
 
-    // Subtle eye specular highlight
     ctx.fillStyle = 'rgba(255,255,255,0.85)';
     ctx.beginPath();
     ctx.arc(bx + this.gazeX * 2.1 - 0.7, by + this.gazeY * 2.1 - 0.8, 0.75, 0, Math.PI * 2);
     ctx.fill();
 
-    // Blinking or fierce battle eyelids
     if (this.blinkDuration > 0) {
       ctx.fillStyle = '#5f6850';
       ctx.beginPath();
@@ -2287,11 +4980,20 @@ export class MeziuGameEngine {
         ctx.arc(0, 0, p.size * 0.55, 0, Math.PI * 2);
         ctx.fill();
       } else if (kind === 'sparkle') {
+        const s = p.size * (1 - t * 0.35);
         ctx.fillStyle = p.color;
         ctx.beginPath();
-        ctx.arc(0, 0, p.size * (1 - t * 0.4), 0, Math.PI * 2);
+        ctx.moveTo(0, -s * 1.35);
+        ctx.lineTo(s * 0.36, -s * 0.36);
+        ctx.lineTo(s * 1.35, 0);
+        ctx.lineTo(s * 0.36, s * 0.36);
+        ctx.lineTo(0, s * 1.35);
+        ctx.lineTo(-s * 0.36, s * 0.36);
+        ctx.lineTo(-s * 1.35, 0);
+        ctx.lineTo(-s * 0.36, -s * 0.36);
+        ctx.closePath();
         ctx.fill();
-      } else if (kind === 'shell') {
+      } else if (kind === 'shell' || kind === 'rock') {
         ctx.fillStyle = p.color;
         ctx.beginPath();
         ctx.moveTo(-p.size, -p.size * 0.5);
@@ -2300,9 +5002,16 @@ export class MeziuGameEngine {
         ctx.closePath();
         ctx.fill();
       } else {
+        // Organic flattened ground dust puff instead of a hard circle
+        const rx = p.size * (1.2 + t * 0.55);
+        const ry = p.size * (0.52 + t * 0.25);
+        ctx.globalAlpha *= 0.65;
         ctx.fillStyle = p.color;
         ctx.beginPath();
-        ctx.arc(0, 0, p.size * (1 + t * 0.4), 0, Math.PI * 2);
+        ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(-rx * 0.35, -ry * 0.25, rx * 0.58, ry * 0.58, 0, 0, Math.PI * 2);
         ctx.fill();
       }
 
@@ -2333,11 +5042,21 @@ export class MeziuGameEngine {
 
     const boxW = maxW;
     const boxH = 32 + lines.length * 18;
-    const viewWorldW = WORLD_HEIGHT * (this.viewW / this.viewH);
-    const bx = clamp(this.px - boxW / 2, this.camX + 16, this.camX + viewWorldW - boxW - 16);
-    const by = Math.max(85, this.py - this.pz - 115 - boxH);
+    const zoom = Math.max(1, this.camZoom);
+    const unzoomedW = WORLD_HEIGHT * (this.viewW / this.viewH);
+    const visibleW = unzoomedW / zoom;
+    const visibleH = WORLD_HEIGHT / zoom;
+    const focusWorldX = zoom > 1.002 ? this.camX + unzoomedW * 0.5 : this.camX + visibleW * 0.5;
+    const visibleLeft = focusWorldX - visibleW * 0.5;
+    const visibleTop = zoom > 1.002 ? this.camFocusY - visibleH * 0.5 : 0;
 
-    // World-matched olive-stone plaque
+    const isBossSpeaker = d.speaker === BOSS_NAME && this.boss !== null;
+    const anchorX = isBossSpeaker ? this.boss!.x : this.px;
+    const anchorY = isBossSpeaker ? this.boss!.y - 166 : this.py - this.pz - 115;
+    const bx = clamp(anchorX - boxW / 2, visibleLeft + 18, visibleLeft + visibleW - boxW - 18);
+    const minTop = visibleTop + (zoom > 1.15 ? 78 : 72);
+    const by = Math.max(minTop, anchorY - boxH);
+
     ctx.fillStyle = 'rgba(26, 32, 25, 0.92)';
     ctx.strokeStyle = 'rgba(180, 190, 158, 0.55)';
     ctx.lineWidth = 1.5;
@@ -2364,10 +5083,22 @@ export class MeziuGameEngine {
     const now = performance.now();
     if (!force && now - this.lastHudPushTime < 100) return;
 
-    const steps = calculateSteps(this.px);
+    const maxSteps = this.currentLevel === 2 ? LV2_MAX_STEPS : MAX_STEPS;
+    const steps = calculateLevelSteps(this.px, this.currentLevel);
     const comboWindowActive = this.kickCount > 0 && this.simTime - this.lastKickTime <= 0.6;
     const wingRounded = Math.ceil(this.wingBuffTimer * 2) / 2;
-    const sig = `${this.state}|${steps}|${this.inventory.join(',')}|${Math.floor(this.elapsedSec)}|${this.respawnCountdown.toFixed(1)}|${this.hintPrompt}|${this.sound.isMuted()}|${this.leftTreeLooted}|${this.gateUnlocked}|${comboWindowActive}|${wingRounded}|${this.pteroDefeatedCount}`;
+    const hasBook = this.inventory.includes('book');
+    const hasSword = this.inventory.includes('sword') || this.hasSword;
+    const punchCd = Math.ceil(this.punchCooldownTimer);
+    const kickCd = Math.ceil(this.kickCooldownTimer);
+    const tailCd = Math.ceil(this.tailWhipCooldownTimer);
+    const introActive = this.currentLevel === 2 && this.bossIntroTimer > 0;
+    const introRem = Math.ceil(this.bossIntroTimer);
+    const defeatActive = this.currentLevel === 2 && this.bossDefeatTimer > 0;
+    const defeatRem = Math.ceil(this.bossDefeatTimer);
+
+    const bossKey = this.boss ? `${this.boss.hp}:${this.boss.phase}:${this.boss.state}` : 'none';
+    const sig = `${this.state}|${this.currentLevel}|${steps}|${this.inventory.join(',')}|${this.selectedSlot}|${hasSword}|${this.bookReaderOpen}|${this.bookPage}|${this.playerHp}|${bossKey}|${Math.floor(this.elapsedSec)}|${this.respawnCountdown.toFixed(1)}|${this.hintPrompt}|${this.sound.isMuted()}|${this.leftTreeLooted}|${this.gateUnlocked}|${this.bossDefeated}|${comboWindowActive}|${wingRounded}|${this.pteroDefeatedCount}|${punchCd}|${kickCd}|${tailCd}|${introActive}|${introRem}|${defeatActive}|${defeatRem}`;
     if (!force && sig === this.lastHudSignature) return;
 
     this.lastHudSignature = sig;
@@ -2375,9 +5106,27 @@ export class MeziuGameEngine {
 
     this.onHudChange({
       state: this.state,
+      level: this.currentLevel,
       steps,
-      maxSteps: MAX_STEPS,
+      maxSteps,
       inventory: [...this.inventory],
+      selectedSlot: this.selectedSlot,
+      hasSword,
+      hasBook,
+      bookReaderOpen: this.bookReaderOpen,
+      bookPage: this.bookPage,
+      playerHp: this.playerHp,
+      playerMaxHp: LV2_PLAYER_MAX_HP,
+      boss:
+        this.currentLevel === 2 && this.boss
+          ? {
+              name: this.boss.name,
+              hp: this.boss.hp,
+              maxHp: this.boss.maxHp,
+              phase: this.boss.phase,
+              state: this.boss.state,
+            }
+          : null,
       elapsedSec: this.elapsedSec,
       bestTimeSec: this.bestTimeSec,
       respawnCountdown: this.respawnCountdown,
@@ -2387,15 +5136,25 @@ export class MeziuGameEngine {
       muted: this.sound.isMuted(),
       treeLooted: this.leftTreeLooted,
       gateUnlocked: this.gateUnlocked,
+      bossDefeated: this.bossDefeated,
       comboWindowActive,
       deathReason: this.deathReason,
       wingBuffSec: Math.max(0, this.wingBuffTimer),
       pteroDefeatedCount: this.pteroDefeatedCount,
+      loreQuote: this.loreQuote,
+      punchCooldownSec: Math.max(0, this.punchCooldownTimer),
+      kickCooldownSec: Math.max(0, this.kickCooldownTimer),
+      tailWhipCooldownSec: Math.max(0, this.tailWhipCooldownTimer),
+      bossIntroActive: introActive,
+      bossIntroRemainingSec: Math.max(0, this.bossIntroTimer),
+      bossDefeatActive: defeatActive,
+      bossDefeatRemainingSec: Math.max(0, this.bossDefeatTimer),
     });
   }
 
   public destroy(): void {
     this.destroyed = true;
+    window.clearTimeout(this.throttleTimeoutId);
     cancelAnimationFrame(this.rafId);
     this.sound.stopMusic();
     this.sound.stopTitleMusic();

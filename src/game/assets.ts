@@ -7,6 +7,11 @@ import {
   GATE_Y,
   LEFT_TREE_X,
   LEFT_TREE_Y,
+  LV2_EXIT_GATE_X,
+  LV2_RETURN_PORTAL_X,
+  LV2_ROAD_MAX_Y,
+  LV2_ROAD_MIN_Y,
+  LV2_WORLD_WIDTH,
   RIGHT_TREE_X,
   RIGHT_TREE_Y,
   ROAD_MAX_Y,
@@ -26,13 +31,41 @@ export interface SpriteRect {
 
 export interface GameAssets {
   panorama: HTMLCanvasElement;
+  lv2Panorama: HTMLCanvasElement;
   rexFrames: HTMLCanvasElement[]; // 0: idle, 1: walk, 2: kick, 3: tailwhip (cleaned sclera for live eye tracking)
   rexEyeCenters: Array<{
     big: { cx: number; cy: number; rx: number; ry: number };
     small: { cx: number; cy: number; rx: number; ry: number };
   }>;
+  boneSword: {
+    heldClean: HTMLCanvasElement;
+    dropped: HTMLCanvasElement[];
+    pickupGlow: HTMLCanvasElement[];
+    thrown: HTMLCanvasElement[];
+  };
+  bossPrimal: {
+    idle: HTMLCanvasElement[];
+    walk: HTMLCanvasElement[];
+    roar: HTMLCanvasElement[];
+    tailSmash: HTMLCanvasElement[];
+    roll: HTMLCanvasElement[];
+  };
+  bossCyber: {
+    transform: HTMLCanvasElement[];
+    gunIdle: HTMLCanvasElement;
+    laserCharge: HTMLCanvasElement;
+    laserFire: HTMLCanvasElement;
+    laserRecoil: HTMLCanvasElement;
+  };
   palmLeft: HTMLCanvasElement;
+  palmLeftTrunk: HTMLCanvasElement;
+  palmLeftCanopy: HTMLCanvasElement;
+  palmLeftRootRatio: number;
   palmRight: HTMLCanvasElement;
+  palmRightTrunk: HTMLCanvasElement;
+  palmRightCanopy: HTMLCanvasElement;
+  palmRightRootRatio: number;
+  bushCluster: HTMLCanvasElement;
   stoneGate: HTMLCanvasElement;
   dinoStatue: HTMLCanvasElement;
   eggshell: HTMLCanvasElement;
@@ -161,15 +194,20 @@ function decontaminateSpriteEdges(
 interface ExtractOptions {
   whiteThreshold?: number;
   clearInteriorWhite?: boolean;
+  clearInteriorNeutralWhite?: boolean;
+  interiorWhiteThreshold?: number;
+  softWarmHaloFade?: boolean;
   seed?: { x: number; y: number };
   darkInkEdge?: boolean;
+  clearLocalRect?: SpriteRect;
+  clearLocalRects?: SpriteRect[];
+  decontaminatePasses?: number;
 }
 
 /**
  * Extracts a sprite sub-rectangle and removes the solid white outer background
- * using flood-fill, optional interior white pocket cleanup, optional single-component
- * isolation (preventing overlapping neighboring sprites or stray artifacts),
- * and two-pass edge halo decontamination.
+ * using flood-fill, optional interior white/neutral-gray pocket cleanup, optional
+ * single-component isolation, and multi-pass edge halo decontamination.
  */
 function extractCleanSprite(
   source: HTMLImageElement,
@@ -177,15 +215,31 @@ function extractCleanSprite(
   options: ExtractOptions = {}
 ): HTMLCanvasElement {
   const {
-    whiteThreshold = 228,
+    whiteThreshold = 224,
     clearInteriorWhite = false,
+    clearInteriorNeutralWhite = false,
+    interiorWhiteThreshold = 212,
+    softWarmHaloFade = false,
     seed,
     darkInkEdge = true,
+    clearLocalRect,
+    clearLocalRects,
+    decontaminatePasses = 2,
   } = options;
 
   const canvas = makeCanvas(rect.w, rect.h);
   const ctx = canvas.getContext('2d')!;
   ctx.drawImage(source, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
+  if (clearLocalRect) {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(clearLocalRect.x, clearLocalRect.y, clearLocalRect.w, clearLocalRect.h);
+  }
+  if (clearLocalRects) {
+    ctx.fillStyle = '#ffffff';
+    for (const cr of clearLocalRects) {
+      ctx.fillRect(cr.x, cr.y, cr.w, cr.h);
+    }
+  }
 
   const imgData = ctx.getImageData(0, 0, rect.w, rect.h);
   const data = imgData.data;
@@ -260,20 +314,47 @@ function extractCleanSprite(
     }
   }
 
-  // Step 3: Remove enclosed pure white pockets (Key bow ring, Palm frond gaps, Stone Gate arches)
-  if (clearInteriorWhite) {
+  // Step 3: Remove enclosed pure white / pale neutral pockets (Key bow ring, Palm fronds, explosions, laser swirls)
+  if (clearInteriorWhite || clearInteriorNeutralWhite) {
+    const thresh = clearInteriorNeutralWhite ? interiorWhiteThreshold : 230;
+    const maxChroma = clearInteriorNeutralWhite ? 26 : 22;
     for (let idx = 0; idx < w * h; idx++) {
       const p = idx * 4;
       if (data[p + 3] === 0) continue;
-      if (isNearWhitePixel(data[p], data[p + 1], data[p + 2], 232)) {
+      const r = data[p];
+      const g = data[p + 1];
+      const b = data[p + 2];
+      const min = Math.min(r, g, b);
+      const max = Math.max(r, g, b);
+      if (min >= thresh && max - min <= maxChroma) {
         data[p + 3] = 0;
       }
     }
   }
 
-  // Step 4: Two passes of edge halo decontamination remove 1px and 2px white AA fringes
-  decontaminateSpriteEdges(data, w, h, darkInkEdge);
-  decontaminateSpriteEdges(data, w, h, darkInkEdge);
+  // Step 3b: Fade pale warm cream glow fringes (e.g. Bone Sword aura) so no white cutout rim remains
+  if (softWarmHaloFade) {
+    for (let idx = 0; idx < w * h; idx++) {
+      const p = idx * 4;
+      if (data[p + 3] === 0) continue;
+      const r = data[p];
+      const g = data[p + 1];
+      const b = data[p + 2];
+      const lum = (r + g + b) / 3;
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      const chroma = max - min;
+      if (lum > 208 && chroma < 72 && b > 140) {
+        const fade = Math.max(0, Math.min(1, (242 - lum) / 34));
+        data[p + 3] = Math.round(data[p + 3] * fade * 0.85);
+      }
+    }
+  }
+
+  // Step 4: Multi-pass edge halo decontamination removes 1px..3px white AA fringes cleanly
+  for (let pass = 0; pass < decontaminatePasses; pass++) {
+    decontaminateSpriteEdges(data, w, h, darkInkEdge);
+  }
 
   ctx.putImageData(imgData, 0, 0);
   return canvas;
@@ -402,6 +483,56 @@ function buildSeamlessPanorama(leftImg: HTMLImageElement, rightImg: HTMLImageEle
   return canvas;
 }
 
+function splitPalmParts(palm: HTMLCanvasElement, canopyCutoffRatio = 0.56): {
+  trunk: HTMLCanvasElement;
+  canopy: HTMLCanvasElement;
+  rootXRatio: number;
+} {
+  const w = palm.width;
+  const h = palm.height;
+  const splitY = Math.round(h * canopyCutoffRatio);
+
+  const trunk = makeCanvas(w, h);
+  const tCtx = trunk.getContext('2d')!;
+  tCtx.drawImage(palm, 0, Math.max(0, splitY - 12), w, h - Math.max(0, splitY - 12), 0, Math.max(0, splitY - 12), w, h - Math.max(0, splitY - 12));
+
+  // Measure horizontal centroid of opaque trunk base pixels (bottom 18 rows with alpha > 40)
+  const img = tCtx.getImageData(0, 0, w, h).data;
+  let maxY = -1;
+  for (let y = h - 1; y >= Math.max(0, splitY); y--) {
+    let rowHasPixel = false;
+    for (let x = 0; x < w; x++) {
+      if (img[(y * w + x) * 4 + 3] > 40) {
+        rowHasPixel = true;
+        break;
+      }
+    }
+    if (rowHasPixel) {
+      maxY = y;
+      break;
+    }
+  }
+  let sumX = 0;
+  let count = 0;
+  if (maxY >= 0) {
+    for (let y = Math.max(0, maxY - 18); y <= maxY; y++) {
+      for (let x = 0; x < w; x++) {
+        if (img[(y * w + x) * 4 + 3] > 40) {
+          sumX += x;
+          count++;
+        }
+      }
+    }
+  }
+  const rootXRatio = count > 0 ? Math.min(0.88, Math.max(0.12, sumX / (count * w))) : 0.32;
+
+  const canopy = makeCanvas(w, h);
+  const cCtx = canopy.getContext('2d')!;
+  cCtx.drawImage(palm, 0, 0, w, Math.min(h, splitY + 10), 0, 0, w, Math.min(h, splitY + 10));
+
+  return { trunk, canopy, rootXRatio };
+}
+
 const DEFAULT_REX_EYE_CENTERS: GameAssets['rexEyeCenters'] = [
   { big: { cx: 100.5, cy: 24, rx: 7.5, ry: 8.5 }, small: { cx: 141, cy: 20, rx: 4.5, ry: 5.2 } },
   { big: { cx: 101, cy: 24, rx: 7.5, ry: 8.5 }, small: { cx: 141.5, cy: 20, rx: 4.5, ry: 5.2 } },
@@ -451,6 +582,60 @@ function drawProceduralPalm(w: number, h: number, leanRight: boolean): HTMLCanva
     ctx.restore();
   }
   return c;
+}
+
+function drawProceduralBushCluster(): HTMLCanvasElement {
+  const c = makeCanvas(156, 108);
+  const ctx = c.getContext('2d')!;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  const drawLobe = (cx: number, cy: number, rx: number, ry: number, fill: string) => {
+    ctx.fillStyle = fill;
+    ctx.strokeStyle = '#192017';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  };
+
+  drawLobe(46, 70, 34, 24, '#344528');
+  drawLobe(110, 72, 34, 22, '#344528');
+  drawLobe(78, 56, 42, 30, '#445a33');
+  drawLobe(56, 76, 26, 18, '#4e673b');
+  drawLobe(100, 76, 25, 17, '#4c653a');
+  drawLobe(78, 72, 32, 20, '#5a7644');
+
+  // Crisp botanical fern blades & mossy highlights
+  ctx.strokeStyle = '#739157';
+  ctx.lineWidth = 2.2;
+  const blades = [
+    [32, 60, 22, 42],
+    [48, 44, 42, 24],
+    [78, 34, 78, 16],
+    [106, 44, 114, 26],
+    [126, 62, 136, 46],
+  ];
+  for (const [x1, y1, x2, y2] of blades) {
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.quadraticCurveTo((x1 + x2) * 0.5, y2 - 4, x2, y2);
+    ctx.stroke();
+  }
+  return c;
+}
+
+function normalizeHeldSword(rawUpRight45: HTMLCanvasElement): HTMLCanvasElement {
+  const out = makeCanvas(128, 128);
+  const ctx = out.getContext('2d')!;
+  ctx.save();
+  // Source sprite (Row 3 Col 1) has handle bottom-left pointing +45deg up-right; rotate -45deg to stand straight upright
+  ctx.translate(64, 62);
+  ctx.rotate(-Math.PI / 4);
+  ctx.drawImage(rawUpRight45, -rawUpRight45.width * 0.5, -rawUpRight45.height * 0.5);
+  ctx.restore();
+  return out;
 }
 
 function drawProceduralStoneGate(): HTMLCanvasElement {
@@ -853,15 +1038,237 @@ function createFallbackPanorama(
   return canvas;
 }
 
+function createLevel2Panorama(
+  lv2Img?: HTMLImageElement | null,
+  leftImg?: HTMLImageElement | null,
+  rightImg?: HTMLImageElement | null
+): HTMLCanvasElement {
+  const canvas = makeCanvas(LV2_WORLD_WIDTH, WORLD_HEIGHT);
+  const ctx = canvas.getContext('2d')!;
+
+  if (lv2Img) {
+    // Draw the user's panoramic artwork 100% cleanly at native aspect ratio (2097x698)
+    ctx.drawImage(lv2Img, 0, 0, LV2_WORLD_WIDTH, WORLD_HEIGHT);
+  } else {
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, WORLD_HEIGHT);
+    skyGrad.addColorStop(0, '#626f5e');
+    skyGrad.addColorStop(0.55, '#82907b');
+    skyGrad.addColorStop(1, '#2b3329');
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, 0, LV2_WORLD_WIDTH, WORLD_HEIGHT);
+
+    if (leftImg && rightImg) {
+      ctx.save();
+      ctx.globalAlpha = 0.85;
+      ctx.drawImage(leftImg, 0, 0, 565, leftImg.height, 0, 0, 620, WORLD_HEIGHT);
+      const scaleR = WORLD_HEIGHT / rightImg.height;
+      const rightDrawW = Math.round(rightImg.width * scaleR);
+      ctx.drawImage(rightImg, 160, 0, rightImg.width - 160, rightImg.height, 500, 0, rightDrawW, WORLD_HEIGHT);
+      ctx.restore();
+    }
+
+    ctx.fillStyle = '#4e5846';
+    ctx.fillRect(0, LV2_ROAD_MIN_Y, LV2_WORLD_WIDTH, LV2_ROAD_MAX_Y - LV2_ROAD_MIN_Y + 8);
+    ctx.fillStyle = '#252b23';
+    ctx.fillRect(0, LV2_ROAD_MAX_Y + 8, LV2_WORLD_WIDTH, WORLD_HEIGHT - LV2_ROAD_MAX_Y);
+  }
+
+  return canvas;
+}
+
+function drawProceduralSwordSprite(angleRad = 0.78, glow = false): HTMLCanvasElement {
+  const c = makeCanvas(132, 132);
+  const ctx = c.getContext('2d')!;
+  ctx.save();
+  ctx.translate(66, 66);
+  ctx.rotate(angleRad);
+  if (glow) {
+    const grad = ctx.createRadialGradient(0, 0, 6, 0, 0, 56);
+    grad.addColorStop(0, 'rgba(254, 240, 138, 0.75)');
+    grad.addColorStop(1, 'rgba(254, 240, 138, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, 56, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.strokeStyle = '#1b2019';
+  ctx.lineWidth = 3;
+  // Bone blade
+  ctx.fillStyle = '#d7ceb2';
+  ctx.beginPath();
+  ctx.moveTo(-8, 12);
+  ctx.lineTo(-10, -42);
+  ctx.lineTo(0, -56);
+  ctx.lineTo(10, -42);
+  ctx.lineTo(8, 12);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  // Guard
+  ctx.fillStyle = '#5c4b37';
+  ctx.fillRect(-16, 10, 32, 8);
+  ctx.strokeRect(-16, 10, 32, 8);
+  // Handle
+  ctx.fillStyle = '#73573d';
+  ctx.fillRect(-5, 18, 10, 22);
+  ctx.strokeRect(-5, 18, 10, 22);
+  ctx.restore();
+  return c;
+}
+
+function drawProceduralBossFrame(
+  variant: 'idle' | 'walk' | 'roar' | 'smash' | 'roll' | 'cyber' | 'laser',
+  step = 0
+): HTMLCanvasElement {
+  const c = makeCanvas(250, 175);
+  const ctx = c.getContext('2d')!;
+  ctx.strokeStyle = '#181d16';
+  ctx.lineWidth = 3.2;
+
+  if (variant === 'roll') {
+    ctx.save();
+    ctx.translate(125, 96);
+    ctx.rotate(step * 1.4);
+    ctx.fillStyle = '#33423b';
+    ctx.beginPath();
+    ctx.arc(0, 0, 56, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      ctx.fillStyle = '#53685e';
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a - 0.16) * 52, Math.sin(a - 0.16) * 52);
+      ctx.lineTo(Math.cos(a) * 68, Math.sin(a) * 68);
+      ctx.lineTo(Math.cos(a + 0.16) * 52, Math.sin(a + 0.16) * 52);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+    return c;
+  }
+
+  // Tail club (facing right in canonical orientation)
+  const tailLift = variant === 'smash' ? -34 : 0;
+  ctx.strokeStyle = '#181d16';
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.moveTo(76, 106);
+  ctx.quadraticCurveTo(36, 98 + tailLift, 24, 72 + tailLift);
+  ctx.stroke();
+  ctx.fillStyle = '#6c7a6b';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(24, 70 + tailLift, 16, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Legs
+  const walkOff = variant === 'walk' ? Math.sin(step * 1.8) * 8 : 0;
+  ctx.fillStyle = '#4e5f48';
+  ctx.fillRect(88 + walkOff, 118, 22, 40);
+  ctx.strokeRect(88 + walkOff, 118, 22, 40);
+  ctx.fillRect(142 - walkOff, 118, 22, 40);
+  ctx.strokeRect(142 - walkOff, 118, 22, 40);
+
+  // Armored shell
+  ctx.fillStyle = variant === 'cyber' || variant === 'laser' ? '#3d4f59' : '#3a4a42';
+  ctx.beginPath();
+  ctx.ellipse(126, 98, 56, 36, 0, Math.PI, 0);
+  ctx.lineTo(182, 122);
+  ctx.lineTo(70, 122);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Back spikes
+  ctx.fillStyle = variant === 'cyber' || variant === 'laser' ? '#7dd3fc' : '#65786c';
+  for (let i = -2; i <= 2; i++) {
+    const sx = 126 + i * 20;
+    ctx.beginPath();
+    ctx.moveTo(sx - 8, 66);
+    ctx.lineTo(sx, 48);
+    ctx.lineTo(sx + 8, 66);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Cyber turret
+  if (variant === 'cyber' || variant === 'laser') {
+    ctx.fillStyle = '#475569';
+    ctx.beginPath();
+    ctx.roundRect(104, 42, 68, 24, 6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = variant === 'laser' ? '#fbbf24' : '#38bdf8';
+    ctx.fillRect(172, 48, 34, 12);
+    ctx.strokeRect(172, 48, 34, 12);
+  }
+
+  // Head
+  ctx.fillStyle = '#4f6249';
+  ctx.beginPath();
+  ctx.roundRect(166, variant === 'roar' ? 76 : 86, 52, 34, 12);
+  ctx.fill();
+  ctx.stroke();
+
+  // Glowing red eye
+  ctx.fillStyle = '#ef4444';
+  ctx.beginPath();
+  ctx.arc(198, variant === 'roar' ? 90 : 98, 4, 0, Math.PI * 2);
+  ctx.fill();
+
+  return c;
+}
+
 export function createFallbackGameAssets(): GameAssets {
   const sky = createFallbackSkyAssets();
+  const rexFrames = createFallbackRexFrames();
+  const panorama = createFallbackPanorama(null, null);
+  const lv2Panorama = createLevel2Panorama(null, null, null);
+  const palmLeft = drawProceduralPalm(321, 412, true);
+  const palmRight = drawProceduralPalm(254, 367, false);
+  const palmLeftParts = splitPalmParts(palmLeft);
+  const palmRightParts = splitPalmParts(palmRight);
+  const bushCluster = drawProceduralBushCluster();
+  const stoneGate = drawProceduralStoneGate();
   return {
-    panorama: createFallbackPanorama(null, null),
-    rexFrames: createFallbackRexFrames(),
+    panorama,
+    lv2Panorama,
+    rexFrames,
     rexEyeCenters: DEFAULT_REX_EYE_CENTERS,
-    palmLeft: drawProceduralPalm(321, 412, true),
-    palmRight: drawProceduralPalm(254, 367, false),
-    stoneGate: drawProceduralStoneGate(),
+    boneSword: {
+      heldClean: drawProceduralSwordSprite(0),
+      dropped: [drawProceduralSwordSprite(1.15), drawProceduralSwordSprite(1.5, true)],
+      pickupGlow: [drawProceduralSwordSprite(0.45, true), drawProceduralSwordSprite(0.1, true)],
+      thrown: [drawProceduralSwordSprite(0.6), drawProceduralSwordSprite(2.2), drawProceduralSwordSprite(3.0)],
+    },
+    bossPrimal: {
+      idle: [drawProceduralBossFrame('idle', 0), drawProceduralBossFrame('idle', 1)],
+      walk: [drawProceduralBossFrame('walk', 0), drawProceduralBossFrame('walk', 1)],
+      roar: [drawProceduralBossFrame('roar', 0), drawProceduralBossFrame('roar', 1)],
+      tailSmash: [drawProceduralBossFrame('idle', 0), drawProceduralBossFrame('smash', 1)],
+      roll: [drawProceduralBossFrame('roll', 0), drawProceduralBossFrame('roll', 1), drawProceduralBossFrame('roll', 2)],
+    },
+    bossCyber: {
+      transform: [drawProceduralBossFrame('idle', 0), drawProceduralBossFrame('cyber', 1)],
+      gunIdle: drawProceduralBossFrame('cyber', 0),
+      laserCharge: drawProceduralBossFrame('laser', 0),
+      laserFire: drawProceduralBossFrame('laser', 1),
+      laserRecoil: drawProceduralBossFrame('cyber', 1),
+    },
+    palmLeft,
+    palmLeftTrunk: palmLeftParts.trunk,
+    palmLeftCanopy: palmLeftParts.canopy,
+    palmLeftRootRatio: palmLeftParts.rootXRatio,
+    palmRight,
+    palmRightTrunk: palmRightParts.trunk,
+    palmRightCanopy: palmRightParts.canopy,
+    palmRightRootRatio: palmRightParts.rootXRatio,
+    bushCluster,
+    stoneGate,
     dinoStatue: drawProceduralStatue(),
     eggshell: drawProceduralEggshell(),
     keyItem: drawProceduralKey(),
@@ -879,11 +1286,24 @@ export function loadGameAssets(): Promise<GameAssets> {
   if (cachedAssetsPromise) return cachedAssetsPromise;
 
   cachedAssetsPromise = (async () => {
-    const [sheetProps, sheetSky, bgLeft, bgRight] = await Promise.all([
+    const [
+      sheetProps,
+      sheetSky,
+      bgLeft,
+      bgRight,
+      sheetBossPrimal,
+      sheetBossCyber,
+      sheetBoneSword,
+      lv2UserPanoramaImg,
+    ] = await Promise.all([
       loadImageSafe('./assets/aistudio/image_bfcdf26e.png'),
       loadImageSafe('./assets/aistudio/image_d81caafc.png'),
       loadImageSafe('./assets/aistudio/image_d53618c1.png'),
       loadImageSafe('./assets/aistudio/image_96ebf6d7.png'),
+      loadImageSafe('./assets/aistudio/image_c81d6925.png'),
+      loadImageSafe('./assets/aistudio/image_cefdf98a.png'),
+      loadImageSafe('./assets/aistudio/image_06f8470a.png'),
+      loadImageSafe('./assets/aistudio/1795785049297_57213577056103719_516747460719102663_d587c92f3e2ed10c3a29c929870945e9_05bfc9b6.jpg'),
     ]);
 
     const panorama =
@@ -913,8 +1333,6 @@ export function loadGameAssets(): Promise<GameAssets> {
         { x: 513, y: 68, w: 163, h: 176 },
       ];
 
-      // Connected-component extraction removes adjacent overlapping snouts/tails on Frames 1-3
-      // and removes broken disconnected tail motion-stroke fragments on Frame 4 (Tail Whip).
       rexFrames = rawRexRects.map((rect, idx) => {
         const raw = extractCleanSprite(sheetProps, rect, {
           seed: { x: 85, y: 110 },
@@ -925,11 +1343,19 @@ export function loadGameAssets(): Promise<GameAssets> {
 
       palmLeft = extractCleanSprite(sheetProps, { x: 686, y: 9, w: 321, h: 412 }, {
         seed: { x: 160, y: 150 },
+        whiteThreshold: 214,
         clearInteriorWhite: true,
+        clearInteriorNeutralWhite: true,
+        interiorWhiteThreshold: 198,
+        decontaminatePasses: 3,
       });
       palmRight = extractCleanSprite(sheetProps, { x: 1000, y: 25, w: 254, h: 367 }, {
         seed: { x: 150, y: 120 },
+        whiteThreshold: 214,
         clearInteriorWhite: true,
+        clearInteriorNeutralWhite: true,
+        interiorWhiteThreshold: 198,
+        decontaminatePasses: 3,
       });
       stoneGate = extractCleanSprite(sheetProps, { x: 35, y: 302, w: 312, h: 381 }, {
         clearInteriorWhite: true,
@@ -950,8 +1376,7 @@ export function loadGameAssets(): Promise<GameAssets> {
         darkInkEdge: false,
       });
       oldBook = extractCleanSprite(sheetProps, { x: 376, y: 558, w: 148, h: 106 }, {
-        seed: { x: 60, y: 50 },
-        clearInteriorWhite: true,
+        clearInteriorWhite: false,
       });
       dvdItem = extractCleanSprite(sheetProps, { x: 560, y: 562, w: 95, h: 95 }, {
         clearInteriorWhite: false,
@@ -1015,12 +1440,271 @@ export function loadGameAssets(): Promise<GameAssets> {
       smokeWisps = skyFallback.smokeWisps;
     }
 
+    const lv2Panorama = createLevel2Panorama(lv2UserPanoramaImg, bgLeft, bgRight);
+    const bushCluster = drawProceduralBushCluster();
+    const palmLeftParts = splitPalmParts(palmLeft);
+    const palmRightParts = splitPalmParts(palmRight);
+
+    // Level 2: Bone Sword Pickup / Drop / Throw / Hand-Held Sprites (image_06f8470a.png)
+    const boneSword: GameAssets['boneSword'] = sheetBoneSword
+      ? {
+          heldClean: normalizeHeldSword(
+            extractCleanSprite(sheetBoneSword, { x: 82, y: 567, w: 106, h: 116 }, {
+              clearInteriorWhite: true,
+              softWarmHaloFade: true,
+              darkInkEdge: true,
+              decontaminatePasses: 3,
+            })
+          ),
+          dropped: [
+            extractCleanSprite(sheetBoneSword, { x: 96, y: 87, w: 107, h: 113 }, { clearInteriorWhite: true, softWarmHaloFade: true, darkInkEdge: true }),
+            extractCleanSprite(sheetBoneSword, { x: 864, y: 170, w: 152, h: 84 }, { clearInteriorWhite: true, softWarmHaloFade: true, darkInkEdge: true }),
+            extractCleanSprite(sheetBoneSword, { x: 1058, y: 165, w: 155, h: 89 }, { clearInteriorWhite: true, softWarmHaloFade: true, darkInkEdge: true }),
+          ],
+          pickupGlow: [
+            extractCleanSprite(sheetBoneSword, { x: 81, y: 371, w: 159, h: 112 }, { clearInteriorWhite: true, softWarmHaloFade: true, darkInkEdge: true }),
+            extractCleanSprite(sheetBoneSword, { x: 309, y: 344, w: 130, h: 132 }, { clearInteriorWhite: true, softWarmHaloFade: true, darkInkEdge: true }),
+            extractCleanSprite(sheetBoneSword, { x: 521, y: 312, w: 110, h: 144 }, { clearInteriorWhite: true, softWarmHaloFade: true, darkInkEdge: true }),
+            extractCleanSprite(sheetBoneSword, { x: 709, y: 303, w: 129, h: 144 }, { clearInteriorWhite: true, softWarmHaloFade: true, darkInkEdge: true }),
+          ],
+          thrown: [
+            extractCleanSprite(sheetBoneSword, { x: 82, y: 567, w: 106, h: 116 }, { clearInteriorWhite: true, softWarmHaloFade: true, darkInkEdge: true }),
+            extractCleanSprite(sheetBoneSword, { x: 230, y: 558, w: 219, h: 119 }, { clearInteriorWhite: true, softWarmHaloFade: true, darkInkEdge: true }),
+            extractCleanSprite(sheetBoneSword, { x: 464, y: 553, w: 172, h: 108 }, { clearInteriorWhite: true, softWarmHaloFade: true, darkInkEdge: true }),
+            extractCleanSprite(sheetBoneSword, { x: 678, y: 522, w: 155, h: 158 }, { clearInteriorWhite: true, softWarmHaloFade: true, darkInkEdge: true }),
+            extractCleanSprite(sheetBoneSword, { x: 847, y: 551, w: 214, h: 145 }, { clearInteriorWhite: true, softWarmHaloFade: true, darkInkEdge: true }),
+          ],
+        }
+      : {
+          heldClean: drawProceduralSwordSprite(0),
+          dropped: [drawProceduralSwordSprite(1.15), drawProceduralSwordSprite(1.5, true)],
+          pickupGlow: [drawProceduralSwordSprite(0.45, true), drawProceduralSwordSprite(0.1, true)],
+          thrown: [drawProceduralSwordSprite(0.6), drawProceduralSwordSprite(2.2), drawProceduralSwordSprite(3.0)],
+        };
+
+    // Level 2: Boss Giáp Sắt 1.3 Phase 1 Primal (image_c81d6925.png) — 100% intact head & tail, zero white halos
+    const bossPrimal: GameAssets['bossPrimal'] = sheetBossPrimal
+      ? (() => {
+          const smash0 = extractCleanSprite(sheetBossPrimal, { x: 18, y: 656, w: 202, h: 146 }, {
+            seed: { x: 110, y: 80 },
+            whiteThreshold: 220,
+            clearInteriorWhite: true,
+            decontaminatePasses: 3,
+          });
+          const smash1 = extractCleanSprite(sheetBossPrimal, { x: 225, y: 654, w: 182, h: 148 }, {
+            seed: { x: 100, y: 80 },
+            whiteThreshold: 220,
+            clearInteriorWhite: true,
+            decontaminatePasses: 3,
+          });
+          const smash2 = extractCleanSprite(sheetBossPrimal, { x: 408, y: 652, w: 232, h: 150 }, {
+            seed: { x: 110, y: 80 },
+            whiteThreshold: 220,
+            clearInteriorWhite: true,
+            decontaminatePasses: 3,
+          });
+          // Clean 4th tail-smash impact frame derived from clean smash2 + crisp painted tail-club impact wave
+          const smash3 = makeCanvas(280, 168);
+          const sCtx = smash3.getContext('2d')!;
+          sCtx.drawImage(smash2, 8, 16);
+          const arcGrad = sCtx.createRadialGradient(212, 118, 8, 212, 118, 62);
+          arcGrad.addColorStop(0, 'rgba(254, 240, 138, 0.92)');
+          arcGrad.addColorStop(0.45, 'rgba(125, 211, 252, 0.72)');
+          arcGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+          sCtx.fillStyle = arcGrad;
+          sCtx.beginPath();
+          sCtx.arc(212, 118, 62, 0, Math.PI * 2);
+          sCtx.fill();
+
+          return {
+            idle: [
+              extractCleanSprite(sheetBossPrimal, { x: 20, y: 72, w: 252, h: 162 }, { seed: { x: 130, y: 98 }, whiteThreshold: 220, clearInteriorWhite: true, decontaminatePasses: 3 }),
+              extractCleanSprite(sheetBossPrimal, { x: 266, y: 72, w: 244, h: 162 }, { seed: { x: 130, y: 98 }, whiteThreshold: 220, clearInteriorWhite: true, decontaminatePasses: 3 }),
+              extractCleanSprite(sheetBossPrimal, { x: 504, y: 72, w: 234, h: 162 }, { seed: { x: 120, y: 98 }, whiteThreshold: 220, clearInteriorWhite: true, decontaminatePasses: 3 }),
+              extractCleanSprite(sheetBossPrimal, { x: 734, y: 72, w: 268, h: 162 }, { seed: { x: 130, y: 98 }, whiteThreshold: 220, clearInteriorWhite: true, decontaminatePasses: 3 }),
+            ],
+            walk: [
+              extractCleanSprite(sheetBossPrimal, { x: 8, y: 286, w: 252, h: 124 }, {
+                seed: { x: 120, y: 75 },
+                whiteThreshold: 220,
+                clearInteriorWhite: true,
+                decontaminatePasses: 3,
+              }),
+              extractCleanSprite(sheetBossPrimal, { x: 258, y: 286, w: 268, h: 124 }, {
+                seed: { x: 130, y: 75 },
+                clearLocalRects: [{ x: 242, y: 0, w: 26, h: 46 }],
+                whiteThreshold: 220,
+                clearInteriorWhite: true,
+                decontaminatePasses: 3,
+              }),
+              extractCleanSprite(sheetBossPrimal, { x: 500, y: 286, w: 266, h: 124 }, {
+                seed: { x: 135, y: 75 },
+                clearLocalRects: [
+                  { x: 0, y: 48, w: 28, h: 76 },
+                  { x: 242, y: 0, w: 24, h: 46 },
+                ],
+                whiteThreshold: 220,
+                clearInteriorWhite: true,
+                decontaminatePasses: 3,
+              }),
+              extractCleanSprite(sheetBossPrimal, { x: 742, y: 286, w: 264, h: 124 }, {
+                seed: { x: 135, y: 75 },
+                clearLocalRects: [{ x: 0, y: 48, w: 26, h: 76 }],
+                whiteThreshold: 220,
+                clearInteriorWhite: true,
+                decontaminatePasses: 3,
+              }),
+            ],
+            roar: [
+              extractCleanSprite(sheetBossPrimal, { x: 13, y: 455, w: 243, h: 148 }, {
+                seed: { x: 120, y: 82 },
+                whiteThreshold: 216,
+                clearInteriorWhite: true,
+                decontaminatePasses: 3,
+              }),
+              extractCleanSprite(sheetBossPrimal, { x: 254, y: 455, w: 278, h: 148 }, {
+                seed: { x: 118, y: 82 },
+                whiteThreshold: 216,
+                clearInteriorWhite: true,
+                decontaminatePasses: 3,
+              }),
+              extractCleanSprite(sheetBossPrimal, { x: 534, y: 455, w: 238, h: 148 }, {
+                seed: { x: 112, y: 82 },
+                whiteThreshold: 216,
+                clearInteriorWhite: true,
+                decontaminatePasses: 3,
+              }),
+              extractCleanSprite(sheetBossPrimal, { x: 774, y: 455, w: 224, h: 148 }, {
+                seed: { x: 115, y: 82 },
+                whiteThreshold: 216,
+                clearInteriorWhite: true,
+                decontaminatePasses: 3,
+              }),
+            ],
+            tailSmash: [smash0, smash1, smash2, smash3],
+            roll: [
+              extractCleanSprite(sheetBossPrimal, { x: 24, y: 848, w: 242, h: 166 }, {
+                seed: { x: 120, y: 90 },
+                whiteThreshold: 218,
+                clearInteriorWhite: true,
+                decontaminatePasses: 3,
+              }),
+              extractCleanSprite(sheetBossPrimal, { x: 278, y: 848, w: 232, h: 166 }, {
+                seed: { x: 116, y: 90 },
+                whiteThreshold: 218,
+                clearInteriorWhite: true,
+                decontaminatePasses: 3,
+              }),
+              extractCleanSprite(sheetBossPrimal, { x: 520, y: 848, w: 204, h: 166 }, {
+                seed: { x: 102, y: 90 },
+                whiteThreshold: 218,
+                clearInteriorWhite: true,
+                decontaminatePasses: 3,
+              }),
+              extractCleanSprite(sheetBossPrimal, { x: 740, y: 848, w: 232, h: 166 }, {
+                seed: { x: 116, y: 90 },
+                whiteThreshold: 218,
+                clearInteriorWhite: true,
+                decontaminatePasses: 3,
+              }),
+            ],
+          };
+        })()
+      : {
+          idle: [drawProceduralBossFrame('idle', 0), drawProceduralBossFrame('idle', 1)],
+          walk: [drawProceduralBossFrame('walk', 0), drawProceduralBossFrame('walk', 1)],
+          roar: [drawProceduralBossFrame('roar', 0), drawProceduralBossFrame('roar', 1)],
+          tailSmash: [drawProceduralBossFrame('idle', 0), drawProceduralBossFrame('smash', 1)],
+          roll: [drawProceduralBossFrame('roll', 0), drawProceduralBossFrame('roll', 1), drawProceduralBossFrame('roll', 2)],
+        };
+
+    // Level 2: Boss Giáp Sắt 1.3 Phase 2 Cyber Armor & Laser (image_cefdf98a.png)
+    const bossCyber: GameAssets['bossCyber'] = sheetBossCyber
+      ? {
+          transform: [
+            extractCleanSprite(sheetBossCyber, { x: 6, y: 284, w: 256, h: 125 }, {
+              seed: { x: 130, y: 74 },
+              whiteThreshold: 220,
+              clearInteriorWhite: true,
+              decontaminatePasses: 3,
+            }),
+            extractCleanSprite(sheetBossCyber, { x: 258, y: 284, w: 268, h: 125 }, {
+              seed: { x: 130, y: 74 },
+              clearLocalRects: [{ x: 242, y: 0, w: 26, h: 46 }],
+              whiteThreshold: 220,
+              clearInteriorWhite: true,
+              decontaminatePasses: 3,
+            }),
+            extractCleanSprite(sheetBossCyber, { x: 500, y: 284, w: 266, h: 125 }, {
+              seed: { x: 135, y: 74 },
+              clearLocalRects: [
+                { x: 0, y: 48, w: 28, h: 77 },
+                { x: 242, y: 0, w: 24, h: 46 },
+              ],
+              whiteThreshold: 220,
+              clearInteriorWhite: true,
+              decontaminatePasses: 3,
+            }),
+            extractCleanSprite(sheetBossCyber, { x: 742, y: 284, w: 264, h: 125 }, {
+              seed: { x: 135, y: 74 },
+              clearLocalRects: [{ x: 0, y: 48, w: 26, h: 77 }],
+              whiteThreshold: 220,
+              clearInteriorWhite: true,
+              decontaminatePasses: 3,
+            }),
+          ],
+          gunIdle: extractCleanSprite(sheetBossCyber, { x: 14, y: 454, w: 242, h: 148 }, {
+            seed: { x: 120, y: 80 },
+            whiteThreshold: 220,
+            clearInteriorWhite: true,
+            decontaminatePasses: 3,
+          }),
+          laserCharge: extractCleanSprite(sheetBossCyber, { x: 256, y: 454, w: 286, h: 148 }, {
+            seed: { x: 120, y: 80 },
+            clearLocalRects: [{ x: 268, y: 0, w: 18, h: 72 }],
+            whiteThreshold: 220,
+            clearInteriorWhite: true,
+            decontaminatePasses: 3,
+          }),
+          laserFire: extractCleanSprite(sheetBossCyber, { x: 534, y: 454, w: 234, h: 148 }, {
+            seed: { x: 118, y: 80 },
+            whiteThreshold: 220,
+            clearInteriorWhite: true,
+            decontaminatePasses: 3,
+          }),
+          laserRecoil: extractCleanSprite(sheetBossCyber, { x: 766, y: 454, w: 248, h: 148 }, {
+            seed: { x: 120, y: 80 },
+            whiteThreshold: 220,
+            clearInteriorWhite: true,
+            decontaminatePasses: 3,
+            clearLocalRect: { x: 40, y: 0, w: 208, h: 28 },
+          }),
+        }
+      : {
+          transform: [drawProceduralBossFrame('idle', 0), drawProceduralBossFrame('cyber', 1)],
+          gunIdle: drawProceduralBossFrame('cyber', 0),
+          laserCharge: drawProceduralBossFrame('laser', 0),
+          laserFire: drawProceduralBossFrame('laser', 1),
+          laserRecoil: drawProceduralBossFrame('cyber', 1),
+        };
+
     return {
       panorama,
+      lv2Panorama,
       rexFrames,
       rexEyeCenters,
+      boneSword,
+      bossPrimal,
+      bossCyber,
       palmLeft,
+      palmLeftTrunk: palmLeftParts.trunk,
+      palmLeftCanopy: palmLeftParts.canopy,
+      palmLeftRootRatio: palmLeftParts.rootXRatio,
       palmRight,
+      palmRightTrunk: palmRightParts.trunk,
+      palmRightCanopy: palmRightParts.canopy,
+      palmRightRootRatio: palmRightParts.rootXRatio,
+      bushCluster,
       stoneGate,
       dinoStatue,
       eggshell,
@@ -1038,4 +1722,5 @@ export function loadGameAssets(): Promise<GameAssets> {
 
   return cachedAssetsPromise;
 }
+
 

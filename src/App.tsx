@@ -1,17 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
+import { BookModal } from './components/BookModal';
 import { GameHud } from './components/GameHud';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { StatusModal } from './components/StatusModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { MeziuGameEngine } from './game/engine';
-import { MAX_STEPS } from './game/rules';
+import { LV2_PLAYER_MAX_HP, MAX_STEPS } from './game/rules';
 import type { HudSnapshot } from './game/types';
 
 const INITIAL_HUD: HudSnapshot = {
   state: 'title',
+  level: 1,
   steps: 0,
   maxSteps: MAX_STEPS,
   inventory: [],
+  selectedSlot: null,
+  hasSword: false,
+  hasBook: false,
+  bookReaderOpen: false,
+  bookPage: 1,
+  playerHp: LV2_PLAYER_MAX_HP,
+  playerMaxHp: LV2_PLAYER_MAX_HP,
+  boss: null,
   elapsedSec: 0,
   bestTimeSec: null,
   respawnCountdown: 0,
@@ -21,10 +31,19 @@ const INITIAL_HUD: HudSnapshot = {
   muted: false,
   treeLooted: false,
   gateUnlocked: false,
+  bossDefeated: false,
   comboWindowActive: false,
   deathReason: null,
   wingBuffSec: 0,
   pteroDefeatedCount: 0,
+  loreQuote: null,
+  punchCooldownSec: 0,
+  kickCooldownSec: 0,
+  tailWhipCooldownSec: 0,
+  bossIntroActive: false,
+  bossIntroRemainingSec: 0,
+  bossDefeatActive: false,
+  bossDefeatRemainingSec: 0,
 };
 
 export default function App() {
@@ -44,8 +63,14 @@ export default function App() {
     engineRef.current = engine;
 
     const params = new URLSearchParams(window.location.search);
+    if (params.get('skipintro') === '1') {
+      engine.setSkipBossIntro(true);
+    }
     if (params.get('autostart') === '1') {
       engine.startGame();
+      if (params.get('level') === '2') {
+        engine.enterLevel2(true);
+      }
     } else if (params.get('dl') === '1') {
       setReleaseModalOpen(true);
       setAutoDownloaded(true);
@@ -98,13 +123,25 @@ export default function App() {
           onToggleMute={() => engineRef.current?.toggleMute()}
           onPause={() => engineRef.current?.pauseGame()}
           onRestart={() => engineRef.current?.restartLevel()}
-          onInspectSlot={(idx) => engineRef.current?.inspectInventorySlot(idx)}
+          onInspectSlot={(idx) => engineRef.current?.selectInventorySlot(idx)}
+          onDropSlot={(idx) => engineRef.current?.dropInventorySlotAtPlayer(idx)}
+          onOpenBook={() => engineRef.current?.toggleBookReader()}
+          onThrowSword={() => engineRef.current?.throwSword()}
           onDirection={(dir, active) => engineRef.current?.setVirtualDirection(dir, active)}
           onJump={(pressed) => engineRef.current?.triggerJump(pressed)}
           onPunch={() => engineRef.current?.triggerPunch()}
           onKick={() => engineRef.current?.triggerKick()}
         />
       )}
+
+      {/* Ancient Book Modal (1 -> 6 -> 6 on Left Arrow) */}
+      <BookModal
+        open={hud.state === 'playing' && hud.bookReaderOpen}
+        page={hud.bookPage}
+        onTurnLeft={() => engineRef.current?.turnBookLeft()}
+        onTurnRight={() => engineRef.current?.turnBookRight()}
+        onClose={() => engineRef.current?.closeBookReader()}
+      />
 
       {/* Paused / Game Over / Victory Modal */}
       <StatusModal
@@ -113,6 +150,8 @@ export default function App() {
         onRestart={() => engineRef.current?.restartLevel()}
         onRespawn={() => engineRef.current?.respawnAtEgg()}
         onTitle={() => engineRef.current?.returnToTitle()}
+        onReturnLevel1={() => engineRef.current?.returnToLevel1()}
+        onEnterLevel2={() => engineRef.current?.enterLevel2FromModal()}
       />
 
       <OfflineIndicator />
