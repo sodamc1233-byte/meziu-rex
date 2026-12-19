@@ -1339,6 +1339,169 @@ export class SoundEngine {
     bGain.connect(this.sfxGain);
     breath.start(now);
   }
+
+  public playWaterStep(heavy = false): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const now = ctx.currentTime;
+    const dur = heavy ? 0.24 : 0.16;
+
+    const bufLen = Math.floor(ctx.sampleRate * dur);
+    const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) {
+      const env = Math.exp(-i / (bufLen * 0.32));
+      ch[i] = (Math.random() * 2 - 1) * env;
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(heavy ? 1250 : 1650, now);
+    bp.frequency.exponentialRampToValueAtTime(480, now + dur);
+    bp.Q.value = 1.6;
+
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(heavy ? 0.36 : 0.24, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    noise.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(this.sfxGain);
+    noise.start(now);
+
+    const drop = ctx.createOscillator();
+    const dGain = ctx.createGain();
+    drop.type = 'sine';
+    drop.frequency.setValueAtTime(heavy ? 240 : 320, now);
+    drop.frequency.exponentialRampToValueAtTime(520, now + 0.08);
+    dGain.gain.setValueAtTime(heavy ? 0.14 : 0.09, now);
+    dGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    drop.connect(dGain);
+    dGain.connect(this.sfxGain);
+    drop.start(now);
+    drop.stop(now + 0.1);
+  }
+
+  public playLv3BossPainRoar(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const now = ctx.currentTime;
+
+    // Deep resonant sub growl
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'sawtooth';
+    sub.frequency.setValueAtTime(118, now);
+    sub.frequency.exponentialRampToValueAtTime(64, now + 0.9);
+    sub.frequency.exponentialRampToValueAtTime(145, now + 1.55);
+    sub.frequency.exponentialRampToValueAtTime(48, now + 2.45);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(520, now);
+    lp.frequency.linearRampToValueAtTime(980, now + 1.1);
+    lp.frequency.exponentialRampToValueAtTime(220, now + 2.5);
+
+    subGain.gain.setValueAtTime(0.001, now);
+    subGain.gain.linearRampToValueAtTime(0.46, now + 0.18);
+    subGain.gain.setValueAtTime(0.42, now + 1.45);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 2.6);
+
+    sub.connect(lp);
+    lp.connect(subGain);
+    subGain.connect(this.sfxGain);
+    sub.start(now);
+    sub.stop(now + 2.62);
+
+    // Metallic agonizing screech breath layer
+    const bufLen = Math.floor(ctx.sampleRate * 2.1);
+    const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) {
+      const t = i / bufLen;
+      const env = Math.sin(Math.min(1, t * 4.5) * Math.PI * 0.5) * (1 - t);
+      ch[i] = (Math.random() * 2 - 1) * env;
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(760, now);
+    bp.frequency.linearRampToValueAtTime(1320, now + 0.9);
+    bp.frequency.exponentialRampToValueAtTime(440, now + 2.1);
+    bp.Q.value = 2.4;
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.28, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 2.1);
+    noise.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(this.sfxGain);
+    noise.start(now);
+  }
+
+  public playDaggerThrowWhoosh(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const now = ctx.currentTime;
+
+    const dur = 0.28;
+    const bufLen = Math.floor(ctx.sampleRate * dur);
+    const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) {
+      const env = Math.sin((i / bufLen) * Math.PI);
+      ch[i] = (Math.random() * 2 - 1) * env;
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(2800, now);
+    bp.frequency.exponentialRampToValueAtTime(620, now + dur);
+    bp.Q.value = 3.2;
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.4, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    noise.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(this.sfxGain);
+    noise.start(now);
+
+    // Razor steel ring
+    const ring = ctx.createOscillator();
+    const rGain = ctx.createGain();
+    ring.type = 'triangle';
+    ring.frequency.setValueAtTime(2480, now);
+    ring.frequency.exponentialRampToValueAtTime(1180, now + 0.16);
+    rGain.gain.setValueAtTime(0.14, now);
+    rGain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    ring.connect(rGain);
+    rGain.connect(this.sfxGain);
+    ring.start(now);
+    ring.stop(now + 0.19);
+  }
+
+  public playHeavyLanding(inWater = false): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const now = ctx.currentTime;
+
+    const thud = ctx.createOscillator();
+    const tGain = ctx.createGain();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(112, now);
+    thud.frequency.exponentialRampToValueAtTime(34, now + 0.24);
+    tGain.gain.setValueAtTime(0.48, now);
+    tGain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    thud.connect(tGain);
+    tGain.connect(this.sfxGain);
+    thud.start(now);
+    thud.stop(now + 0.27);
+
+    if (inWater) {
+      this.playWaterStep(true);
+    }
+  }
 }
-
-

@@ -224,7 +224,7 @@ export function AppDownloadModal({
                       : 'Cài thành App trên ĐT / Máy tính'}
                   </span>
                   <span className="text-xs text-[#b5beaa] mt-0.5">
-                    Tạo biểu tượng Meziu Rex gặm chữ N ngoài màn hình chính
+                    Tạo biểu tượng Meziu Rex Giáng sinh ngoài màn hình chính
                   </span>
                 </div>
               </button>

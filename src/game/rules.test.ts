@@ -10,13 +10,27 @@ import {
   BOSS_PHASE2_HP_THRESHOLD,
   GATE_X,
   LASER_SCORCH_DURATION_SEC,
-  LV2_EXIT_GATE_X,
-  LV2_MAX_STEPS,
   LV2_PLAYER_MAX_HP,
   LV2_ROAD_MAX_Y,
   LV2_ROAD_MIN_Y,
-  LV2_START_X,
-  MAX_STEPS,
+  LV3_BRANCH_ENTRY_MIN_Y,
+  LV3_BRANCH_RETURN_X,
+  LV3_BRANCH_TRIGGER_X,
+  LV3_BRANCH_TRIGGER_Y,
+  LV3_BRANCH_WORLD_WIDTH,
+  LV3_EXIT_GATE_X,
+  LV3_MAIN_WORLD_WIDTH,
+  LV3_OVERLAP_12_PX,
+  LV3_OVERLAP_23_PX,
+  LV3_PANEL2_X,
+  LV3_PANEL3_X,
+  LV3_PANEL_WIDTH,
+  LV3_PLAYER_SCALE,
+  JONES_SCALE_LV3,
+  JONES_QUIZ_QUESTIONS,
+  JONES_AMBIENT_LINES,
+  LV3_ROAD_MAX_Y,
+  LV3_ROAD_MIN_Y,
   PALM_LASER_HITS_TO_BREAK,
   PLAYER_KICK_COOLDOWN_SEC,
   PLAYER_PUNCH_COOLDOWN_SEC,
@@ -25,7 +39,6 @@ import {
   PTERODACTYL_MAX_HP,
   REX_KICK_DAMAGE,
   REX_PUNCH_DAMAGE,
-  START_X,
   addItemToInventory,
   advanceBookPageLeft,
   applyBossHit,
@@ -33,8 +46,6 @@ import {
   applyPlayerBite,
   applyPlayerLevel2Damage,
   applyPterodactylDamage,
-  calculateLevelSteps,
-  calculateSteps,
   canTriggerPrimaryAttack,
   canUnlockGate,
   checkHitboxOverlap,
@@ -42,8 +53,13 @@ import {
   clampRoadPosition,
   computeMagnetPull,
   dropInventorySlot,
+  evaluateJonesQuizAnswer,
   evaluatePterodactylAttackHit,
+  getNextJonesAmbientLine,
+  isNearLevel3BranchEntrance,
+  isNearLevel3BranchReturn,
   isOverAbyss,
+  isPointInLevel3Puddle,
   pickBoulderCount,
   pickPterodactylAttackPattern,
   processKickCombo,
@@ -53,13 +69,57 @@ import {
   resolveSlashDirection,
   retreatBookPageRight,
   rollPterodactylAggro,
+  HAT_CONFIG,
+  LV3_BOSS_F2_QUOTE,
+  LV3_BOSS_MAX_HP,
+  LV3_BOSS_PHASE2_HP_THRESHOLD,
+  LV3_BOSS_RETRIEVE_TIME_P1,
+  LV3_BOSS_RETRIEVE_TIME_P2,
+  LV3_BOSS_SUMMON_COOLDOWN_SEC,
+  LV3_BOSS_SUMMON_SPOTS,
+  LV3_MINION_MAX_HP,
+  OLD_SWORD_THROW_DAMAGE,
+  STEEL_DAGGER_COOLDOWN_REDUCTION_SEC,
+  STEEL_DAGGER_THROW_DAMAGE,
+  XMAS_GIFT_AUTO_OPEN_SEC,
+  XMAS_GIFT_FRAME_DURATION_SEC,
+  XMAS_HAT_GLOW_DURATION_SEC,
+  XMAS_SNOW_BURST_COUNT,
+  XMAS_TREE_KICK_DURATION_SEC,
+  applyLv3BossHit,
+  applyLv3MinionHit,
+  getLv3BossRetrieveDuration,
+  getMeleeWeaponDamage,
+  getPrimaryAttackCooldown,
+  shouldAutoEnterLevel3Branch,
 } from './rules.ts';
 
-test('step counter maps start to 0 and gate to 50', () => {
-  assert.equal(calculateSteps(START_X), 0);
-  assert.equal(calculateSteps(GATE_X), MAX_STEPS);
-  assert.equal(calculateSteps(START_X - 50), 0);
-  assert.equal(calculateSteps(GATE_X + 200), MAX_STEPS);
+test('level 3 stitches 3 horizontal panels seamlessly and opens secret branch between map3_2 stone pedestals', () => {
+  assert.equal(LV3_PANEL2_X, LV3_PANEL_WIDTH - LV3_OVERLAP_12_PX);
+  assert.equal(LV3_PANEL3_X, LV3_PANEL2_X + LV3_PANEL_WIDTH - LV3_OVERLAP_23_PX);
+  assert.equal(LV3_MAIN_WORLD_WIDTH, LV3_PANEL3_X + LV3_PANEL_WIDTH);
+  assert.equal(LV3_MAIN_WORLD_WIDTH, 4066);
+  assert.equal(LV3_BRANCH_WORLD_WIDTH, 2150);
+
+  // Regular main road clamps to [LV3_ROAD_MIN_Y, LV3_ROAD_MAX_Y]
+  assert.equal(clampLevelRoadPosition(1200, 440, 3, true, true, 'main').y, LV3_ROAD_MIN_Y);
+  assert.equal(clampLevelRoadPosition(1200, 700, 3, true, true, 'main').y, LV3_ROAD_MAX_Y);
+
+  // Gap between the twin carved stone pedestals at x=2020 lets Rex walk up to y=452
+  const gateWalk = clampLevelRoadPosition(LV3_BRANCH_TRIGGER_X, 440, 3, true, true, 'main');
+  assert.equal(gateWalk.y, LV3_BRANCH_ENTRY_MIN_Y);
+  assert.equal(isNearLevel3BranchEntrance(LV3_BRANCH_TRIGGER_X, LV3_BRANCH_TRIGGER_Y), true);
+  assert.equal(isNearLevel3BranchEntrance(800, LV3_BRANCH_TRIGGER_Y), false);
+  assert.equal(shouldAutoEnterLevel3Branch(LV3_BRANCH_TRIGGER_X, 456), true);
+  assert.equal(shouldAutoEnterLevel3Branch(LV3_BRANCH_TRIGGER_X, 520), false);
+  assert.equal(isNearLevel3BranchReturn(LV3_BRANCH_RETURN_X + 20), true);
+  assert.equal(isNearLevel3BranchReturn(900), false);
+
+  // East gate bound & puddle detection
+  assert.ok(LV3_EXIT_GATE_X < LV3_MAIN_WORLD_WIDTH);
+  assert.ok(isPointInLevel3Puddle(600, 576, 'main') !== null);
+  assert.equal(isPointInLevel3Puddle(200, 500, 'main'), null);
+  assert.ok(isPointInLevel3Puddle(860, 584, 'branch') !== null);
 });
 
 test('2.5D road clamping keeps player within cliff road bounds', () => {
@@ -141,10 +201,7 @@ test('pterodactyl 3-way dodge rules & 2-damage / 3-bite combat resolve accuratel
   assert.deepEqual(applyPlayerBite(2), { nextBites: 3, defeated: true });
 });
 
-test('level 2 maps 80 steps cleanly and handles 10-HP player damage', () => {
-  assert.equal(calculateLevelSteps(LV2_START_X, 2), 0);
-  assert.equal(calculateLevelSteps(LV2_EXIT_GATE_X, 2), LV2_MAX_STEPS);
-
+test('level 2 handles 10-HP player damage cleanly', () => {
   let hp = LV2_PLAYER_MAX_HP;
   assert.equal(hp, 10);
   for (let i = 0; i < 4; i++) {
@@ -340,4 +397,81 @@ test('sword fits in 2-slot inventory, expanded Level 2 road bounds clamp cleanly
   assert.equal(clearMove.x, 660);
 });
 
+test('level 3 scale matches map proportions, Jones quiz scores >= 2/3 to join, and ambient lines cycle cleanly', () => {
+  assert.equal(LV3_PLAYER_SCALE, 0.44);
+  assert.equal(JONES_SCALE_LV3, 0.44);
+  assert.equal(JONES_QUIZ_QUESTIONS.length, 3);
+  assert.equal(JONES_AMBIENT_LINES.length, 3);
+
+  // All 3 right answers pass: Cá mập (2), Cây đinh ba (0), Con chim (1)
+  const q1 = evaluateJonesQuizAnswer(0, 2, 0);
+  assert.deepEqual(q1, { isCorrect: true, nextScore: 1, isComplete: false, passed: false });
+  const q2 = evaluateJonesQuizAnswer(1, 0, q1.nextScore);
+  assert.deepEqual(q2, { isCorrect: true, nextScore: 2, isComplete: false, passed: true });
+  const q3Wrong = evaluateJonesQuizAnswer(2, 0, q2.nextScore);
+  assert.deepEqual(q3Wrong, { isCorrect: false, nextScore: 2, isComplete: true, passed: true });
+
+  // 1/3 fails
+  const f1 = evaluateJonesQuizAnswer(0, 0, 0);
+  const f2 = evaluateJonesQuizAnswer(1, 0, f1.nextScore);
+  const f3 = evaluateJonesQuizAnswer(2, 0, f2.nextScore);
+  assert.deepEqual(f3, { isCorrect: false, nextScore: 1, isComplete: true, passed: false });
+
+  // Ambient lines cycle 0 -> 1 -> 2 -> 0
+  const l0 = getNextJonesAmbientLine(0);
+  assert.equal(l0.nextIndex, 1);
+  assert.equal(l0.text, JONES_AMBIENT_LINES[0]);
+  const l1 = getNextJonesAmbientLine(l0.nextIndex);
+  assert.equal(l1.nextIndex, 2);
+  const l2 = getNextJonesAmbientLine(l1.nextIndex);
+  assert.equal(l2.nextIndex, 0);
+});
+
+test('level 3 swamp betrayer boss, puddle minions, retrieve timing, and steel dagger +2 dmg rules hold', () => {
+  assert.equal(LV3_BOSS_MAX_HP, 36);
+  assert.equal(LV3_BOSS_PHASE2_HP_THRESHOLD, 12);
+  assert.equal(LV3_BOSS_SUMMON_COOLDOWN_SEC, 30);
+  assert.equal(LV3_BOSS_SUMMON_SPOTS.length, 3);
+  assert.equal(LV3_BOSS_F2_QUOTE, 'Ta cũng không tin tên khốn đó là bạn mình nữa haizzz...');
+  assert.equal(LV3_MINION_MAX_HP, 2);
+
+  // Stay in P1 above 1/3 HP
+  const p1Hit = applyLv3BossHit(14, 'p1', 1);
+  assert.deepEqual(p1Hit, { nextHp: 13, nextPhase: 'p1', triggeredPhase2: false, defeated: false });
+
+  // Reaching <= 12 HP (1/3 of 36) triggers F2 transforming cutscene
+  const f2Hit = applyLv3BossHit(13, 'p1', 1);
+  assert.deepEqual(f2Hit, { nextHp: 12, nextPhase: 'transforming', triggeredPhase2: true, defeated: false });
+
+  // Defeat at 0 HP
+  const killHit = applyLv3BossHit(2, 'p2', 3);
+  assert.deepEqual(killHit, { nextHp: 0, nextPhase: 'defeated', triggeredPhase2: false, defeated: true });
+
+  // Retrieve duration drops from 2.0s in P1 to 1.0s in P2
+  assert.equal(getLv3BossRetrieveDuration('p1'), LV3_BOSS_RETRIEVE_TIME_P1);
+  assert.equal(getLv3BossRetrieveDuration('p1'), 2.0);
+  assert.equal(getLv3BossRetrieveDuration('p2'), LV3_BOSS_RETRIEVE_TIME_P2);
+  assert.equal(getLv3BossRetrieveDuration('p2'), 1.0);
+
+  // Puddle minion dies in 2 damage (2 HP)
+  const m1 = applyLv3MinionHit(LV3_MINION_MAX_HP, 1);
+  assert.deepEqual(m1, { nextHp: 1, defeated: false });
+  const m2 = applyLv3MinionHit(m1.nextHp, 1);
+  assert.deepEqual(m2, { nextHp: 0, defeated: true });
+
+  // Sea-Monster / Steel Dagger deals +1 damage & -2s cooldown over Bone Sword (Unity spec)
+  assert.equal(getMeleeWeaponDamage('dagger') - getMeleeWeaponDamage('sword'), 1);
+  assert.equal(STEEL_DAGGER_THROW_DAMAGE - OLD_SWORD_THROW_DAMAGE, 1);
+  assert.equal(STEEL_DAGGER_COOLDOWN_REDUCTION_SEC, 2);
+  assert.equal(getPrimaryAttackCooldown(false) - getPrimaryAttackCooldown(true), 2);
+  assert.equal(getPrimaryAttackCooldown(true), 13);
+
+  // Christmas Tree -> Gift -> Santa Hat event constants
+  assert.deepEqual(HAT_CONFIG, { offsetX: -3, offsetY: 13, scale: 0.29, rotation: -0.06 });
+  assert.equal(XMAS_SNOW_BURST_COUNT, 15);
+  assert.equal(XMAS_TREE_KICK_DURATION_SEC, 0.25);
+  assert.equal(XMAS_GIFT_AUTO_OPEN_SEC, 0.4);
+  assert.equal(XMAS_GIFT_FRAME_DURATION_SEC, 0.11);
+  assert.equal(XMAS_HAT_GLOW_DURATION_SEC, 0.6);
+});
 

@@ -4,6 +4,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 
 interface TitleOverlayProps {
   onStart: () => void;
+  onStartLevel3: () => void;
   muted: boolean;
   onToggleMute: () => void;
   downloadModalOpen?: boolean;
@@ -13,6 +14,7 @@ interface TitleOverlayProps {
 
 export function TitleOverlay({
   onStart,
+  onStartLevel3,
   muted,
   onToggleMute,
   downloadModalOpen,
@@ -122,11 +124,23 @@ export function TitleOverlay({
         </div>
       </div>
 
-      {/* Single flat control hint line in bottom safe margin */}
-      <div className="flex items-center justify-center">
+      {/* Single flat control hint line + corner Test Màn 3 shortcut */}
+      <div className="relative flex items-center justify-center">
         <p className="text-xs sm:text-sm text-[#e7eadf]/90 font-medium tracking-wide bg-[#181d16]/82 px-4 py-1.5 rounded-lg border border-[#5f6b55]/35 shadow">
           WASD / Mũi tên Di chuyển · Space Nhảy · J Đánh · K×2 Quất đuôi · Esc Tạm dừng
         </p>
+
+        <button
+          type="button"
+          data-testid="test-level3-btn"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onStartLevel3();
+          }}
+          className="pointer-events-auto sm:absolute sm:right-0 ml-2 sm:ml-0 px-3 py-1.5 rounded-lg bg-[#1c2620]/90 hover:bg-[#27382e] border border-[#6ee7b7]/60 text-[#d1fae5] text-xs font-bold shadow-md transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#6ee7b7]"
+        >
+          Test Màn 3
+        </button>
       </div>
     </div>
   );

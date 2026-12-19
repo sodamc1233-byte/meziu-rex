@@ -1,6 +1,7 @@
 import type {
   BossPhase,
   ItemId,
+  Level3Zone,
   LevelId,
   PterodactylAttackPattern,
   SlashDirection,
@@ -13,7 +14,6 @@ export const START_X = 148;
 export const START_Y = 558;
 export const GATE_X = 2135;
 export const GATE_Y = 556;
-export const MAX_STEPS = 50;
 
 export const ROAD_MIN_Y = 528;
 export const ROAD_MAX_Y = 590;
@@ -35,9 +35,8 @@ export const STATUE_Y = 552;
 export const BOOK_X = 1968;
 export const BOOK_Y = 572;
 
-// Level 2: Exact 1:1 panoramic citadel arena from user artwork (2097x698, 80 steps, Boss Giáp Sắt 1.3)
+// Level 2: Exact 1:1 panoramic citadel arena from user artwork (2097x698, Boss Giáp Sắt 1.3)
 export const LV2_WORLD_WIDTH = 2097;
-export const LV2_MAX_STEPS = 80;
 export const LV2_START_X = 210;
 export const LV2_START_Y = 468;
 export const LV2_RETURN_PORTAL_X = 69;
@@ -53,12 +52,121 @@ export const LV2_EXIT_GATE_Y = 446;
 export const LV2_ROAD_MIN_Y = 428;
 export const LV2_ROAD_MAX_Y = 508;
 
+// Level 3: Ultra-wide 3-panel boulevard (4066px) + Secret Ancient Research Valley Branch (2150px)
+export const LV3_PANEL_WIDTH = 1628;
+export const LV3_OVERLAP_12_PX = 430;
+export const LV3_OVERLAP_23_PX = 388;
+export const LV3_PANEL2_X = 1198;
+export const LV3_PANEL3_X = 2438;
+export const LV3_MAIN_WORLD_WIDTH = 4066;
+export const LV3_BRANCH_WORLD_WIDTH = 2150;
+export const LV3_START_X = 185;
+export const LV3_START_Y = 564;
+export const LV3_RETURN_PORTAL_X = 68;
+export const LV3_RETURN_PORTAL_Y = 556;
+export const LV3_ROAD_MIN_Y = 480;
+export const LV3_ROAD_MAX_Y = 640;
+export const LV3_BRANCH_ROAD_MIN_Y = 488;
+export const LV3_BRANCH_ROAD_MAX_Y = 636;
+export const LV3_BRANCH_TRIGGER_X = 2020; // Center between twin carved stone pedestals in map3_2
+export const LV3_BRANCH_TRIGGER_Y = 510;
+export const LV3_BRANCH_ENTRY_MIN_Y = 452; // Allows Rex to step onto the cobblestone lane between the two pedestals
+export const LV3_BRANCH_START_X = 210;
+export const LV3_BRANCH_START_Y = 566;
+export const LV3_BRANCH_RETURN_X = 115;
+export const LV3_BRANCH_BUNKER_X = 1880;
+export const LV3_EXIT_GATE_X = 3883;
+export const LV3_EXIT_GATE_Y = 548;
+export const LV3_PLAYER_SCALE = 0.44;
+export const LV3_DEFAULT_PLAYER_SCALE = 0.56;
+export const JONES_SCALE_LV3 = 0.44;
+export const JONES_SCALE_DEFAULT = 0.54;
+export const JONES_SPAWN_X = 760;
+export const JONES_SPAWN_Y = 556;
+export const STAGE_BANNER_DURATION_SEC = 3.0;
+
 export const LV2_PLAYER_MAX_HP = 10;
 export const BOSS_NAME = 'Giáp Sắt 1.3';
 export const BOSS_MAX_HP = 30;
 export const BOSS_PHASE2_HP_THRESHOLD = 10; // 1/3 of 30 HP triggers Phase 2 Cyber Armor + Laser
 export const BOSS_HIT_DAMAGE_TO_PLAYER = 2; // Tail smash, boulders, charge & laser deal 2 HP
 export const BOSS_LORE_QUOTE = 'Dòng máu không thuần chủng...';
+export const LV3_LORE_QUOTE = 'Dấu tích phòng thí nghiệm cổ đại đã xác nhận bí mật dòng máu Meziu Rex!';
+
+// Level 3 Swamp Betrayer Boss, Puddle Minions & Steel Dagger constants
+export const LV3_BOSS_NAME = 'Kẻ Phản Bội Đầm Lầy';
+export const LV3_BOSS_MAX_HP = 36;
+export const LV3_BOSS_PHASE2_HP_THRESHOLD = 12; // 1/3 of 36 HP triggers F2 Enraged + headache zoom cutscene
+export const LV3_BOSS_SPAWN_X = 2960;
+export const LV3_BOSS_SPAWN_Y = 562;
+export const LV3_BOSS_SCALE = 0.72;
+export const LV3_BOSS_SUMMON_COOLDOWN_SEC = 30;
+export const LV3_BOSS_RETRIEVE_TIME_P1 = 2.0;
+export const LV3_BOSS_RETRIEVE_TIME_P2 = 1.0;
+export const LV3_BOSS_TRANSFORM_DURATION_SEC = 4.2;
+export const LV3_BOSS_F2_QUOTE = 'Ta cũng không tin tên khốn đó là bạn mình nữa haizzz...';
+export const LV3_BOSS_SUMMON_SPOTS: readonly { x: number; y: number }[] = [
+  { x: 2716, y: 581 },
+  { x: 3038, y: 568 },
+  { x: 3360, y: 579 },
+];
+
+export const LV3_MINION_MAX_HP = 2;
+export const LV3_MINION_SCALE = 0.21; // ~half of Meziu Rex height in Level 3
+
+export const OLD_SWORD_MELEE_DAMAGE = 1;
+export const OLD_SWORD_THROW_DAMAGE = 2;
+export const STEEL_DAGGER_MELEE_DAMAGE = OLD_SWORD_MELEE_DAMAGE + 1; // 2 dmg (+1 higher than Bone Sword)
+export const STEEL_DAGGER_THROW_DAMAGE = OLD_SWORD_THROW_DAMAGE + 1; // 3 dmg (+1 higher than Bone Sword)
+export const STEEL_DAGGER_COOLDOWN_REDUCTION_SEC = 2; // -2s cooldown vs Bone Sword (15s -> 13s)
+
+// Christmas Tree -> Gift Box -> Equippable Santa Hat Event
+export const HAT_CONFIG = { offsetX: -3, offsetY: 13, scale: 0.29, rotation: -0.06 } as const;
+export const SANTA_HAT_STORAGE_KEY = 'meziu_has_santa_hat';
+export const XMAS_TREE_KICK_DURATION_SEC = 0.25;
+export const XMAS_GIFT_AUTO_OPEN_SEC = 0.4;
+export const XMAS_GIFT_FRAME_DURATION_SEC = 0.11; // 110ms/frame across giftFrames[0..3]
+export const XMAS_HAT_GLOW_DURATION_SEC = 0.6;
+export const XMAS_SNOW_BURST_COUNT = 15;
+
+export interface JonesQuizQuestion {
+  question: string;
+  options: [string, string, string];
+  correctIndex: 0 | 1 | 2;
+}
+
+export const JONES_NAME = 'Jones';
+export const JONES_GREETING_TEXT = 'Anh bạn! Đã lâu rồi tôi mới lại gặp một cá thể khủng long như cậu!';
+export const JONES_PASS_TEXT = 'Cậu thật thông minh, tôi sẽ đi cùng cậu!';
+export const JONES_FAIL_TEXT = 'Haha, chưa đúng lắm đâu! Cậu cứ quan sát kỹ tôi rồi thử lại nhé!';
+
+export const JONES_QUIZ_QUESTIONS: readonly JonesQuizQuestion[] = [
+  {
+    question: 'Tôi là loài cá gì?',
+    options: ['Cá lóc', 'Cá diêu hồng', 'Cá mập'],
+    correctIndex: 2,
+  },
+  {
+    question: 'Tôi đang cầm cái gì?',
+    options: ['Cây đinh ba', 'Kiếm', 'Khiên'],
+    correctIndex: 0,
+  },
+  {
+    question: 'Thứ trên đầu tôi là gì?',
+    options: ['Chiếc mũ', 'Con chim', 'Khẩu súng'],
+    correctIndex: 1,
+  },
+];
+
+export const JONES_AMBIENT_LINES: readonly string[] = [
+  'Chủng tộc của tôi vốn sống dưới nước, nhưng đã bị biến đổi và mọc ra tay chân kể từ khi đế quốc ấy sụp đổ và cuộc nội chiến nổ ra...',
+  'Nhìn này, tay tôi... tôi có hẳn đôi tay như thế này đấy, vẫn thấy lạ lẫm thật!',
+  'Chậc, con chim trên đầu tôi không biết nó đã đi bậy ở bao nhiêu chỗ trên cái thế giới hoang tàn này rồi nữa!',
+];
+
+export const JONES_AMBIENT_FIRST_DELAY_SEC = 14;
+export const JONES_AMBIENT_MIN_INTERVAL_SEC = 75;
+export const JONES_AMBIENT_MAX_INTERVAL_SEC = 125;
 
 export const BOOK_PAGES: Record<1 | 2 | 3, string> = {
   1: '1',
@@ -119,17 +227,89 @@ export function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
 
-export function calculateSteps(x: number): number {
-  const progress = (x - START_X) / (GATE_X - START_X);
-  return clamp(Math.round(progress * MAX_STEPS), 0, MAX_STEPS);
+export interface PuddleEllipse {
+  x: number;
+  y: number;
+  rx: number;
+  ry: number;
 }
 
-export function calculateLevelSteps(x: number, level: LevelId): number {
-  if (level === 1) {
-    return calculateSteps(x);
+export const LV3_MAIN_PUDDLES: readonly PuddleEllipse[] = [
+  { x: 600, y: 576, rx: 64, ry: 30 },
+  { x: 769, y: 559, rx: 46, ry: 22 },
+  { x: 1020, y: 564, rx: 50, ry: 24 },
+  { x: 1314, y: 578, rx: 76, ry: 30 },
+  { x: 1495, y: 584, rx: 58, ry: 24 },
+  { x: 1792, y: 573, rx: 68, ry: 28 },
+  { x: 2098, y: 581, rx: 48, ry: 24 },
+  { x: 2218, y: 570, rx: 50, ry: 24 },
+  { x: 2544, y: 578, rx: 92, ry: 28 },
+  { x: 2716, y: 581, rx: 50, ry: 24 },
+  { x: 3038, y: 568, rx: 74, ry: 28 },
+  { x: 3360, y: 579, rx: 60, ry: 26 },
+  { x: 3480, y: 569, rx: 78, ry: 30 },
+  { x: 3730, y: 575, rx: 52, ry: 24 },
+  { x: 3948, y: 582, rx: 52, ry: 24 },
+];
+
+export const LV3_BRANCH_PUDDLES: readonly PuddleEllipse[] = [
+  { x: 420, y: 572, rx: 76, ry: 28 },
+  { x: 860, y: 584, rx: 88, ry: 32 },
+  { x: 1290, y: 564, rx: 72, ry: 26 },
+  { x: 1680, y: 580, rx: 94, ry: 32 },
+];
+
+export function isPointInLevel3Puddle(
+  x: number,
+  y: number,
+  zone: Level3Zone
+): PuddleEllipse | null {
+  const list = zone === 'branch' ? LV3_BRANCH_PUDDLES : LV3_MAIN_PUDDLES;
+  for (const p of list) {
+    const nx = (x - p.x) / p.rx;
+    const ny = (y - p.y) / p.ry;
+    if (nx * nx + ny * ny <= 1) {
+      return p;
+    }
   }
-  const progress = (x - LV2_START_X) / (LV2_EXIT_GATE_X - LV2_START_X);
-  return clamp(Math.round(progress * LV2_MAX_STEPS), 0, LV2_MAX_STEPS);
+  return null;
+}
+
+export function isNearLevel3BranchEntrance(x: number, y: number): boolean {
+  return Math.abs(x - LV3_BRANCH_TRIGGER_X) <= 135 && y <= LV3_ROAD_MIN_Y + 95;
+}
+
+export function shouldAutoEnterLevel3Branch(x: number, y: number): boolean {
+  return Math.abs(x - LV3_BRANCH_TRIGGER_X) <= 68 && y <= 462;
+}
+
+export function isNearLevel3BranchReturn(x: number): boolean {
+  return x <= LV3_BRANCH_RETURN_X + 105;
+}
+
+export function evaluateJonesQuizAnswer(
+  questionIndex: number,
+  selectedOption: number,
+  currentScore: number
+): { isCorrect: boolean; nextScore: number; isComplete: boolean; passed: boolean } {
+  const q = JONES_QUIZ_QUESTIONS[questionIndex];
+  const isCorrect = Boolean(q && selectedOption === q.correctIndex);
+  const nextScore = isCorrect ? currentScore + 1 : currentScore;
+  const isComplete = questionIndex >= JONES_QUIZ_QUESTIONS.length - 1;
+  return {
+    isCorrect,
+    nextScore,
+    isComplete,
+    passed: nextScore >= 2,
+  };
+}
+
+export function getNextJonesAmbientLine(currentIndex: number): { text: string; nextIndex: number } {
+  const idx = ((currentIndex % JONES_AMBIENT_LINES.length) + JONES_AMBIENT_LINES.length) % JONES_AMBIENT_LINES.length;
+  return {
+    text: JONES_AMBIENT_LINES[idx],
+    nextIndex: (idx + 1) % JONES_AMBIENT_LINES.length,
+  };
 }
 
 export function clampRoadPosition(
@@ -154,14 +334,29 @@ export function clampLevelRoadPosition(
   y: number,
   level: LevelId,
   allowBridgeAbyss = true,
-  allowPassGate = false
+  allowPassGate = false,
+  level3Zone: Level3Zone = 'main'
 ): { x: number; y: number } {
   if (level === 1) {
     return clampRoadPosition(x, y, allowBridgeAbyss, allowPassGate);
   }
+  if (level === 2) {
+    return {
+      x: clamp(x, LV2_RETURN_PORTAL_X - 24, allowPassGate ? LV2_EXIT_GATE_X + 24 : LV2_EXIT_GATE_X - 34),
+      y: clamp(y, LV2_ROAD_MIN_Y, LV2_ROAD_MAX_Y),
+    };
+  }
+  if (level3Zone === 'branch') {
+    return {
+      x: clamp(x, LV3_BRANCH_RETURN_X - 25, LV3_BRANCH_BUNKER_X + 80),
+      y: clamp(y, LV3_BRANCH_ROAD_MIN_Y, LV3_BRANCH_ROAD_MAX_Y),
+    };
+  }
+  const clampedX = clamp(x, LV3_RETURN_PORTAL_X - 22, allowPassGate ? LV3_EXIT_GATE_X + 42 : LV3_EXIT_GATE_X + 24);
+  const minY = Math.abs(clampedX - LV3_BRANCH_TRIGGER_X) <= 78 ? LV3_BRANCH_ENTRY_MIN_Y : LV3_ROAD_MIN_Y;
   return {
-    x: clamp(x, LV2_RETURN_PORTAL_X - 24, allowPassGate ? LV2_EXIT_GATE_X + 24 : LV2_EXIT_GATE_X - 34),
-    y: clamp(y, LV2_ROAD_MIN_Y, LV2_ROAD_MAX_Y),
+    x: clampedX,
+    y: clamp(y, minY, LV3_ROAD_MAX_Y),
   };
 }
 
@@ -549,3 +744,46 @@ export function resolveCoverObstacleCollision(params: {
   return { x: px, y: py, blocked: false };
 }
 
+export function applyLv3BossHit(
+  hp: number,
+  phase: 'p1' | 'transforming' | 'p2' | 'defeated',
+  damage: number
+): {
+  nextHp: number;
+  nextPhase: 'p1' | 'transforming' | 'p2' | 'defeated';
+  triggeredPhase2: boolean;
+  defeated: boolean;
+} {
+  if (phase === 'defeated' || phase === 'transforming') {
+    return { nextHp: hp, nextPhase: phase, triggeredPhase2: false, defeated: phase === 'defeated' };
+  }
+  const nextHp = Math.max(0, hp - Math.max(0, damage));
+  if (nextHp <= 0) {
+    return { nextHp: 0, nextPhase: 'defeated', triggeredPhase2: false, defeated: true };
+  }
+  if (phase === 'p1' && nextHp <= LV3_BOSS_PHASE2_HP_THRESHOLD) {
+    return { nextHp, nextPhase: 'transforming', triggeredPhase2: true, defeated: false };
+  }
+  return { nextHp, nextPhase: phase, triggeredPhase2: false, defeated: false };
+}
+
+export function getLv3BossRetrieveDuration(phase: 'p1' | 'transforming' | 'p2' | 'defeated'): number {
+  return phase === 'p2' ? LV3_BOSS_RETRIEVE_TIME_P2 : LV3_BOSS_RETRIEVE_TIME_P1;
+}
+
+export function applyLv3MinionHit(hp: number, damage: number): { nextHp: number; defeated: boolean } {
+  const nextHp = Math.max(0, hp - Math.max(0, damage));
+  return { nextHp, defeated: nextHp <= 0 };
+}
+
+export function getMeleeWeaponDamage(weapon: 'dagger' | 'sword' | 'bare'): number {
+  if (weapon === 'dagger') return STEEL_DAGGER_MELEE_DAMAGE;
+  if (weapon === 'sword') return OLD_SWORD_MELEE_DAMAGE;
+  return REX_PUNCH_DAMAGE;
+}
+
+export function getPrimaryAttackCooldown(hasDagger: boolean): number {
+  return hasDagger
+    ? Math.max(1, PLAYER_PUNCH_COOLDOWN_SEC - STEEL_DAGGER_COOLDOWN_REDUCTION_SEC)
+    : PLAYER_PUNCH_COOLDOWN_SEC;
+}

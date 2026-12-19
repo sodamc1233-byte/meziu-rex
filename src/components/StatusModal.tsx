@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BOSS_LORE_QUOTE } from '../game/rules';
+import { BOSS_LORE_QUOTE, LV3_LORE_QUOTE } from '../game/rules';
 import type { HudSnapshot } from '../game/types';
 import { NekameLogo } from './NekameLogo';
 import { AppDownloadModal } from './PWAInstallButton';
@@ -11,6 +11,7 @@ interface StatusModalProps {
   onRespawn: () => void;
   onTitle: () => void;
   onReturnLevel1: () => void;
+  onReturnLevel2: () => void;
   onEnterLevel2: () => void;
 }
 
@@ -21,6 +22,7 @@ export function StatusModal({
   onRespawn,
   onTitle,
   onReturnLevel1,
+  onReturnLevel2,
   onEnterLevel2,
 }: StatusModalProps) {
   const [downloadOpen, setDownloadOpen] = useState(false);
@@ -53,9 +55,13 @@ export function StatusModal({
               Tạm dừng trò chơi
             </h2>
             <p className="mt-1.5 text-sm text-[#b9c2ab]">
-              {hud.level === 2
-                ? 'Meziu Rex đang đối đầu Boss Giáp Sắt 1.3 ở Màn 2.'
-                : 'Meziu Rex đang nghỉ chân giữa tàn tích.'}
+              {hud.level === 3
+                ? hud.level3Zone === 'branch'
+                  ? 'Meziu Rex đang thám hiểm Khu hầm nghiên cứu cổ đại trong thung lũng.'
+                  : 'Meziu Rex đang tiến bước qua tàn tích thành phố đổ nát ở Màn 3.'
+                : hud.level === 2
+                  ? 'Meziu Rex đang đối đầu Boss Giáp Sắt 1.3 ở Màn 2.'
+                  : 'Meziu Rex đang nghỉ chân giữa tàn tích.'}
             </p>
             <div className="mt-6 flex flex-col gap-2.5">
               <button
@@ -70,8 +76,20 @@ export function StatusModal({
                 onClick={onRestart}
                 className="w-full py-2.5 px-5 rounded-xl bg-[#31382d] hover:bg-[#3d4638] border border-[#68715b] text-[#eef1e6] font-semibold text-sm transition-colors"
               >
-                Chơi lại Level {hud.level}
+                Chơi lại Màn {hud.level}
               </button>
+              {hud.level === 3 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onResume();
+                    onReturnLevel2();
+                  }}
+                  className="w-full py-2.5 px-5 rounded-xl bg-[#283127] hover:bg-[#344032] border border-[#68715b] text-[#cde2b8] font-semibold text-sm transition-colors"
+                >
+                  Quay về Màn 2
+                </button>
+              )}
               {hud.level === 2 && (
                 <button
                   type="button"
@@ -131,9 +149,9 @@ export function StatusModal({
 
             <div className="mt-5 grid grid-cols-2 gap-3">
               <div className="rounded-xl bg-[#1a2018] border border-[#4a5241] p-3">
-                <div className="text-[11px] uppercase tracking-wider text-[#9ba58e]">Bước đã đi</div>
+                <div className="text-[11px] uppercase tracking-wider text-[#9ba58e]">Thời gian</div>
                 <div className="font-mono-tabular text-xl font-bold text-[#eef1e6] mt-0.5">
-                  {hud.steps} / {hud.maxSteps}
+                  {formatTime(hud.elapsedSec)}
                 </div>
               </div>
               <div className="rounded-xl bg-[#1a2018] border border-[#4a5241] p-3">
@@ -167,10 +185,26 @@ export function StatusModal({
         {hud.state === 'victory' && (
           <>
             <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-[#e5c158]">
-              {hud.level === 2 ? 'Đánh bại Giáp Sắt 1.3!' : 'Hoàn thành Level 1'}
+              {hud.level === 3
+                ? 'Hoàn thành Màn 3!'
+                : hud.level === 2
+                  ? 'Đánh bại Giáp Sắt 1.3!'
+                  : 'Hoàn thành Level 1'}
             </h2>
 
-            {hud.level === 2 ? (
+            {hud.level === 3 ? (
+              <div
+                data-testid="lore-quote-box"
+                className="mt-3 rounded-xl bg-[#171c15] border border-[#6ee7b7]/60 px-4 py-3 text-[#ecfdf5]"
+              >
+                <div className="text-[11px] uppercase tracking-wider text-[#a7f3d0] font-bold">
+                  Chương 3 hoàn tất
+                </div>
+                <p className="mt-1 font-display text-base font-extrabold text-[#d1fae5]">
+                  “{hud.loreQuote ?? LV3_LORE_QUOTE}”
+                </p>
+              </div>
+            ) : hud.level === 2 ? (
               <div
                 data-testid="lore-quote-box"
                 className="mt-3 rounded-xl bg-[#171c15] border border-[#c9b478]/70 px-4 py-3 text-[#f8ecc2]"
@@ -188,17 +222,11 @@ export function StatusModal({
               </p>
             )}
 
-            <div className="mt-5 grid grid-cols-3 gap-2.5">
+            <div className="mt-5 grid grid-cols-2 gap-3">
               <div className="rounded-xl bg-[#1a2018] border border-[#4a5241] p-3">
                 <div className="text-[11px] uppercase tracking-wider text-[#9ba58e]">Thời gian</div>
                 <div className="font-mono-tabular text-lg font-bold text-[#eef1e6] mt-0.5">
                   {formatTime(hud.elapsedSec)}
-                </div>
-              </div>
-              <div className="rounded-xl bg-[#1a2018] border border-[#4a5241] p-3">
-                <div className="text-[11px] uppercase tracking-wider text-[#9ba58e]">Bước chân</div>
-                <div className="font-mono-tabular text-lg font-bold text-[#eef1e6] mt-0.5">
-                  {hud.steps} / {hud.maxSteps}
                 </div>
               </div>
               <div className="rounded-xl bg-[#1a2018] border border-[#4a5241] p-3">
@@ -226,7 +254,7 @@ export function StatusModal({
                   onClick={onRestart}
                   className="flex-1 py-3 px-5 rounded-xl bg-[#e5c158] hover:bg-[#f0d06e] text-[#181d16] font-display font-extrabold text-base transition-colors"
                 >
-                  Chơi lại Level 2
+                  Chơi lại Màn {hud.level}
                 </button>
               )}
               <button

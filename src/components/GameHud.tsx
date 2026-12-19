@@ -13,6 +13,7 @@ interface GameHudProps {
   onDropSlot: (idx: number) => void;
   onOpenBook: () => void;
   onThrowSword: () => void;
+  onBranchAction: () => void;
   onDirection: (dir: 'left' | 'right' | 'up' | 'down', active: boolean) => void;
   onJump: (pressed: boolean) => void;
   onPunch: () => void;
@@ -77,18 +78,13 @@ export function GameHud({
   onDropSlot,
   onOpenBook,
   onThrowSword,
+  onBranchAction,
   onDirection,
   onJump,
   onPunch,
   onKick,
 }: GameHudProps) {
   const lastTapRef = useRef<{ slot: number; time: number }>({ slot: -1, time: 0 });
-
-  const formatTime = (sec: number) => {
-    const mins = Math.floor(sec / 60);
-    const rem = Math.floor(sec % 60);
-    return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
-  };
 
   const handleSlotClick = (slotIdx: number, hasItem: boolean) => {
     if (!hasItem) {
@@ -105,12 +101,10 @@ export function GameHud({
     }
   };
 
-  const boss = hud.boss;
-  const showBossBar = hud.level === 2 && boss && boss.phase !== 'defeated';
-  const controlsLocked = hud.bossIntroActive || hud.bossDefeatActive;
-  const bossPct = boss ? Math.max(0, Math.min(100, (boss.hp / boss.maxHp) * 100)) : 0;
-  const phase2ThresholdPct = (BOSS_PHASE2_HP_THRESHOLD / (boss?.maxHp || 30)) * 100;
+  const controlsLocked = hud.bossIntroActive || hud.bossDefeatActive || hud.lv3BossCutsceneActive;
+  const hasAnyBlade = hud.hasSword || hud.hasDagger;
   const playerHpPct = Math.max(0, Math.min(100, (hud.playerHp / hud.playerMaxHp) * 100));
+  void BOSS_PHASE2_HP_THRESHOLD;
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-3 sm:p-5">
@@ -204,58 +198,34 @@ export function GameHud({
               )}
             </div>
 
-            {/* Level & Step Plaque */}
-            <div className="flex items-center gap-3 sm:gap-4 bg-[#232920]/90 border-2 border-[#5b6251] rounded-xl px-3 py-2 shadow-[0_4px_12px_rgba(0,0,0,0.4)]">
-              <div className="flex flex-col">
-                <span className="text-[10px] uppercase tracking-wider text-[#e5c158] font-bold">
-                  Màn {hud.level}
-                </span>
-                <span
-                  data-testid="hud-steps"
-                  className="font-mono-tabular text-sm sm:text-base font-bold text-[#eef1e6] leading-tight"
-                >
-                  {hud.steps} / {hud.maxSteps} bước
-                </span>
-              </div>
-              <div className="w-px h-7 bg-[#4c5444]" aria-hidden="true" />
-              <div className="hidden sm:flex flex-col">
-                <span className="text-[10px] uppercase tracking-wider text-[#a5af97] font-semibold">Thời gian</span>
-                <span className="font-mono-tabular text-sm sm:text-base font-bold text-[#e5c158] leading-tight">
-                  {formatTime(hud.elapsedSec)}
-                </span>
-              </div>
-            </div>
-
-            {/* Level 2 Visible Player Health Bar (10 HP) — strictly hidden in Level 1 */}
-            {hud.level === 2 && (
+            {/* Minimalist Frameless Player HP Line (Levels 2 & 3 only — zero outer box, zero text label) */}
+            {(hud.level === 2 || hud.level === 3) && (
               <div
                 data-testid="player-hp-bar"
-                className="flex flex-col gap-1 bg-[#232920]/92 border-2 border-[#6b7b59] rounded-xl px-3 py-1.5 min-w-[148px] shadow-[0_4px_12px_rgba(0,0,0,0.45)]"
+                aria-label={`Máu ${hud.playerHp}/${hud.playerMaxHp}`}
+                className="w-40 sm:w-48 h-2 rounded-full bg-black/50 p-[1.5px] shadow-[0_2px_8px_rgba(0,0,0,0.65)]"
               >
-                <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
-                  <span className="text-[#c8d4b7] uppercase tracking-wider">Máu Rex</span>
-                  <span className="font-mono-tabular text-[#fde047]" data-testid="player-hp-text">
-                    {hud.playerHp} / {hud.playerMaxHp}
-                  </span>
-                </div>
-                <div className="w-full h-2.5 rounded-md bg-[#141813] border border-[#3e4637] overflow-hidden">
-                  <div
-                    className={`h-full transition-all duration-150 ${
-                      hud.playerHp <= 4 ? 'bg-[#ef4444]' : 'bg-[#84cc16]'
-                    }`}
-                    style={{ width: `${playerHpPct}%` }}
-                  />
-                </div>
+                <div
+                  className={`h-full rounded-full transition-all duration-150 ${
+                    hud.playerHp <= 4 ? 'bg-[#ef4444]' : 'bg-[#84cc16]'
+                  }`}
+                  style={{ width: `${playerHpPct}%` }}
+                />
               </div>
             )}
 
-            {/* Armed Sword Tag */}
-            {hud.hasSword && (
+            {/* Armed Weapon Tag (Steel Dagger takes priority over Bone Sword) */}
+            {hud.hasDagger ? (
+              <div className="hidden md:flex items-center gap-1.5 bg-[#1e272b]/92 border-2 border-[#94a3b8] rounded-xl px-2.5 py-2 text-[#e2e8f0]">
+                <Swords className="w-4 h-4 text-[#7dd3fc]" aria-hidden="true" />
+                <span className="text-xs font-bold">Dao Thủy Quái</span>
+              </div>
+            ) : hud.hasSword ? (
               <div className="hidden md:flex items-center gap-1.5 bg-[#2e2a1f]/92 border-2 border-[#c9b478] rounded-xl px-2.5 py-2 text-[#f6e3a1]">
                 <Swords className="w-4 h-4 text-[#fde047]" aria-hidden="true" />
                 <span className="text-xs font-bold">Kiếm Xương</span>
               </div>
-            )}
+            ) : null}
 
             {/* Active Wing Buff Countdown */}
             {hud.wingBuffSec > 0 && (
@@ -324,38 +294,14 @@ export function GameHud({
           </div>
         </div>
 
-        {/* Level 2 Boss Health Bar — tucked cleanly at top center */}
-        {showBossBar && (
+        {/* Subtle Auto-Fading Stage Title Banner ("MÀN 2" / "MÀN 3") */}
+        {hud.stageBannerText && hud.stageBannerAlpha > 0.01 && (
           <div
-            data-testid="boss-hp-panel"
-            className="mx-auto w-full max-w-md bg-[#1d211b]/92 border-2 border-[#8c3d35] rounded-xl px-3.5 py-2 shadow-[0_6px_18px_rgba(0,0,0,0.55)]"
+            data-testid="stage-banner"
+            className="mx-auto mt-1 pointer-events-none select-none font-display text-2xl sm:text-3xl font-extrabold tracking-[0.22em] text-[#f3eccd] drop-shadow-[0_3px_10px_rgba(0,0,0,0.85)] transition-opacity duration-200"
+            style={{ opacity: hud.stageBannerAlpha }}
           >
-            <div className="flex items-center justify-between gap-2 text-xs font-extrabold">
-              <span className={boss.phase === 'cyber' ? 'text-[#38bdf8]' : 'text-[#fca5a5]'}>
-                BOSS: {boss.name}{' '}
-                {boss.phase === 'cyber'
-                  ? '· GIÁP LASER'
-                  : boss.phase === 'transforming'
-                    ? '· ĐANG BỌC GIÁP...'
-                    : ''}
-              </span>
-              <span className="font-mono-tabular text-[#fef08a]" data-testid="boss-hp-text">
-                {boss.hp} / {boss.maxHp}
-              </span>
-            </div>
-            <div className="relative mt-1.5 w-full h-3 rounded-md bg-[#111310] border border-[#4a3a35] overflow-hidden">
-              <div
-                className={`h-full transition-all duration-150 ${
-                  boss.phase === 'cyber' ? 'bg-[#0ea5e9]' : 'bg-[#dc2626]'
-                }`}
-                style={{ width: `${bossPct}%` }}
-              />
-              <div
-                className="absolute top-0 bottom-0 w-0.5 bg-[#fde047]"
-                style={{ left: `${phase2ThresholdPct}%` }}
-                aria-hidden="true"
-              />
-            </div>
+            {hud.stageBannerText}
           </div>
         )}
         {/* Level 2 Slow-Motion Boss Defeat Banner */}
@@ -430,10 +376,24 @@ export function GameHud({
           <div className="absolute left-1/3 top-1/3 w-1/3 h-1/3 bg-[#464033] border border-[#231f18] pointer-events-none" />
         </div>
 
-        {/* Center Contextual Hint Line */}
-        <div className="hidden sm:flex flex-col items-center mb-2">
+        {/* Center Branch Action Button & Contextual Hint Line */}
+        <div className="flex flex-col items-center gap-2 mb-2 pointer-events-auto">
+          {hud.branchActionPrompt && (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="branch-action-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onBranchAction();
+              }}
+              className="bg-[#18261e]/95 hover:bg-[#233a2d] border-2 border-[#6ee7b7] text-[#ecfdf5] text-xs sm:text-sm font-bold px-4 py-2 rounded-xl shadow-[0_6px_18px_rgba(0,0,0,0.65)] transition-colors"
+            >
+              {hud.branchActionPrompt}
+            </button>
+          )}
           {hud.hintPrompt && (
-            <div className="bg-[#1b2019]/90 border border-[#c9b478]/50 text-[#f3eccd] text-xs md:text-sm font-medium px-4 py-2 rounded-xl shadow-lg whitespace-nowrap">
+            <div className="hidden sm:block pointer-events-none bg-[#1b2019]/90 border border-[#c9b478]/50 text-[#f3eccd] text-xs md:text-sm font-medium px-4 py-2 rounded-xl shadow-lg whitespace-nowrap">
               {hud.hintPrompt}
             </div>
           )}
@@ -445,21 +405,25 @@ export function GameHud({
             controlsLocked ? 'pointer-events-none opacity-45' : 'pointer-events-auto'
           }`}
         >
-          {/* Throw Sword (when armed) */}
-          {hud.hasSword && (
+          {/* Throw / Disarm Dagger / Sword (when armed or on Level 3 near fallen dagger) */}
+          {(hasAnyBlade || (hud.level === 3 && hud.level3Zone === 'main')) && (
             <button
               type="button"
               tabIndex={-1}
               data-testid="hud-throw-sword-btn"
-              aria-label="Ném kiếm (G)"
+              aria-label={hud.hasDagger ? 'Ném Dao Thủy Quái (G)' : hud.hasSword ? 'Ném kiếm (G)' : 'Cướp / Nhặt dao (G)'}
               onClick={(e) => {
                 e.currentTarget.blur();
                 onThrowSword();
               }}
-              className="absolute left-2 top-0 w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-[#3f3829]/92 active:scale-95 border-2 border-[#d4b86a] shadow-[0_4px_10px_rgba(0,0,0,0.45)] flex flex-col items-center justify-center text-[#fde68a]"
+              className={`absolute left-2 top-0 w-14 h-14 sm:w-16 sm:h-16 rounded-full active:scale-95 border-2 shadow-[0_4px_10px_rgba(0,0,0,0.45)] flex flex-col items-center justify-center ${
+                hud.hasDagger
+                  ? 'bg-[#1e2d35]/95 border-[#7dd3fc] text-[#e0f2fe]'
+                  : 'bg-[#3f3829]/92 border-[#d4b86a] text-[#fde68a]'
+              }`}
             >
               <span className="text-[11px] font-extrabold tracking-tight">G</span>
-              <span className="text-[10px] font-bold">Ném</span>
+              <span className="text-[10px] font-bold">{hasAnyBlade ? 'Ném' : 'Nhặt'}</span>
             </button>
           )}
 
@@ -490,9 +454,11 @@ export function GameHud({
                 aria-label={
                   punchCooling
                     ? `Đang hồi chiêu ${punchRem} giây`
-                    : hud.hasSword
-                      ? 'Chém kiếm 4 hướng (J)'
-                      : 'Đánh (J)'
+                    : hud.hasDagger
+                      ? 'Chém Dao Thủy Quái (J)'
+                      : hud.hasSword
+                        ? 'Chém kiếm 4 hướng (J)'
+                        : 'Đánh (J)'
                 }
                 onClick={(e) => {
                   e.currentTarget.blur();
@@ -501,9 +467,11 @@ export function GameHud({
                 className={`absolute left-2 bottom-1 w-16 h-16 sm:w-[70px] sm:h-[70px] rounded-full border-2 shadow-[0_4px_10px_rgba(0,0,0,0.45)] flex flex-col items-center justify-center transition-all ${
                   punchCooling
                     ? 'bg-[#2a2e26]/90 border-[#585e50] text-[#9ea695] opacity-65 cursor-not-allowed'
-                    : hud.hasSword
-                      ? 'bg-[#5c4824]/95 border-[#fde047] text-[#fef08a] active:scale-95'
-                      : 'bg-[#4f483a]/92 border-[#8c7e62] text-[#eee7d1] active:scale-95'
+                    : hud.hasDagger
+                      ? 'bg-[#1f3440]/95 border-[#7dd3fc] text-[#e0f2fe] active:scale-95'
+                      : hud.hasSword
+                        ? 'bg-[#5c4824]/95 border-[#fde047] text-[#fef08a] active:scale-95'
+                        : 'bg-[#4f483a]/92 border-[#8c7e62] text-[#eee7d1] active:scale-95'
                 }`}
               >
                 {punchCooling ? (
@@ -514,7 +482,7 @@ export function GameHud({
                 ) : (
                   <>
                     <span className="text-xs font-extrabold tracking-tight">J</span>
-                    <span className="text-[11px] font-bold">{hud.hasSword ? 'Chém' : 'Đánh'}</span>
+                    <span className="text-[11px] font-bold">{hasAnyBlade ? 'Chém' : 'Đánh'}</span>
                   </>
                 )}
               </button>

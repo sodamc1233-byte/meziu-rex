@@ -1,6 +1,8 @@
 export type GameState = 'title' | 'playing' | 'paused' | 'gameover' | 'victory';
 
-export type LevelId = 1 | 2;
+export type LevelId = 1 | 2 | 3;
+
+export type Level3Zone = 'main' | 'branch';
 
 export type ItemId = 'key' | 'bulb' | 'book' | 'sword';
 
@@ -142,7 +144,18 @@ export interface BossEntity {
 
 export interface Particle {
   active: boolean;
-  kind: 'dust' | 'leaf' | 'sparkle' | 'shell' | 'ring' | 'smoke' | 'feather' | 'rock' | 'laser';
+  kind:
+    | 'dust'
+    | 'leaf'
+    | 'sparkle'
+    | 'shell'
+    | 'ring'
+    | 'smoke'
+    | 'feather'
+    | 'rock'
+    | 'laser'
+    | 'ripple'
+    | 'splash';
   x: number;
   y: number;
   vx: number;
@@ -203,6 +216,145 @@ export interface DialogueState {
   maxTimer: number;
 }
 
+export type JonesMode = 'waiting' | 'approaching' | 'greeting' | 'quiz' | 'result' | 'joined' | 'declined';
+
+export type JonesAnimState = 'idle' | 'run' | 'attack';
+
+export type SpoonbillMode = 'perched' | 'flying' | 'diving_attack' | 'returning';
+
+export interface JonesEntity {
+  active: boolean;
+  mode: JonesMode;
+  level: LevelId;
+  level3Zone: Level3Zone;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  facingRight: boolean;
+  animState: JonesAnimState;
+  animTime: number;
+  attackTimer: number;
+  attackCooldown: number;
+  didAttackHit: boolean;
+  gestureTimer: number;
+  quizIndex: number;
+  quizScore: number;
+  quizFeedback: string | null;
+  quizFeedbackTimer: number;
+  quizPassed: boolean | null;
+  ambientTimer: number;
+  ambientIndex: number;
+  ambientText: string | null;
+  ambientShowTimer: number;
+  ambientMaxTimer: number;
+}
+
+export interface SpoonbillEntity {
+  mode: SpoonbillMode;
+  x: number;
+  y: number;
+  startX: number;
+  startY: number;
+  targetX: number;
+  targetY: number;
+  targetSide: 1 | -1;
+  attackProgress: number;
+  flapPhase: number;
+  facingRight: boolean;
+  didHit: boolean;
+  targetKind: 'boss' | 'ptero' | null;
+  targetPteroId: number | null;
+}
+
+export interface JonesDialogueHud {
+  mode: 'greeting' | 'quiz' | 'result';
+  text: string;
+  questionIndex: number;
+  totalQuestions: number;
+  options: string[];
+  score: number;
+  feedback: string | null;
+  passed: boolean | null;
+  selectedOption: number | null;
+}
+
+export type Lv3BossPhase = 'p1' | 'transforming' | 'p2' | 'defeated';
+
+export type Lv3BossState =
+  | 'idle'
+  | 'approach'
+  | 'slash'
+  | 'leap_over'
+  | 'somersault_dive'
+  | 'throw_dagger'
+  | 'retrieve_dagger'
+  | 'bite'
+  | 'pain';
+
+export interface Lv3BossEntity {
+  name: string;
+  hp: number;
+  maxHp: number;
+  phase: Lv3BossPhase;
+  state: Lv3BossState;
+  armed: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  facingRight: boolean;
+  stateTimer: number;
+  stateDuration: number;
+  attackCooldown: number;
+  summonCooldown: number;
+  didHitThisAction: boolean;
+  hitFlashTimer: number;
+  animTime: number;
+  somersaultStartX: number;
+  somersaultTargetX: number;
+  leapStartX: number;
+  leapTargetX: number;
+  leapStartY: number;
+  leapTargetY: number;
+}
+
+export interface Lv3MinionEntity {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  hp: number;
+  maxHp: number;
+  state: 'emerge' | 'chase' | 'bite';
+  stateTimer: number;
+  biteCooldown: number;
+  didBiteHit: boolean;
+  hitFlashTimer: number;
+  facingRight: boolean;
+  animTime: number;
+}
+
+export interface Lv3GroundDagger {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rot: number;
+  vr: number;
+  state: 'flying' | 'embedded';
+  owner: 'boss_throw' | 'dropped' | 'player_throw';
+  didHitPlayer: boolean;
+  didHitEnemy: boolean;
+  pickupDelay: number;
+}
+
 export interface BossHudInfo {
   name: string;
   hp: number;
@@ -214,11 +366,11 @@ export interface BossHudInfo {
 export interface HudSnapshot {
   state: GameState;
   level: LevelId;
-  steps: number;
-  maxSteps: number;
+  level3Zone: Level3Zone;
   inventory: ItemId[];
   selectedSlot: number | null;
   hasSword: boolean;
+  hasDagger: boolean;
   hasBook: boolean;
   bookReaderOpen: boolean;
   bookPage: 1 | 2 | 3;
@@ -231,6 +383,12 @@ export interface HudSnapshot {
   dialogue: string | null;
   speaker: string | null;
   hintPrompt: string | null;
+  stageBannerText: string | null;
+  stageBannerAlpha: number;
+  branchActionPrompt: string | null;
+  branchActionKind: 'enter_branch' | 'exit_branch' | null;
+  jonesJoined: boolean;
+  jonesDialogue: JonesDialogueHud | null;
   muted: boolean;
   treeLooted: boolean;
   gateUnlocked: boolean;
@@ -247,6 +405,8 @@ export interface HudSnapshot {
   bossIntroRemainingSec: number;
   bossDefeatActive: boolean;
   bossDefeatRemainingSec: number;
+  lv3BossCutsceneActive: boolean;
+  lv3BossQuote: string | null;
 }
 
 export interface InputSnapshot {

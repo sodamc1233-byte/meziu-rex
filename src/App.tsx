@@ -1,21 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 import { BookModal } from './components/BookModal';
 import { GameHud } from './components/GameHud';
+import { JonesDialogueOverlay } from './components/JonesDialogueOverlay';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { StatusModal } from './components/StatusModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { MeziuGameEngine } from './game/engine';
-import { LV2_PLAYER_MAX_HP, MAX_STEPS } from './game/rules';
+import { LV2_PLAYER_MAX_HP } from './game/rules';
 import type { HudSnapshot } from './game/types';
 
 const INITIAL_HUD: HudSnapshot = {
   state: 'title',
   level: 1,
-  steps: 0,
-  maxSteps: MAX_STEPS,
+  level3Zone: 'main',
   inventory: [],
   selectedSlot: null,
   hasSword: false,
+  hasDagger: false,
   hasBook: false,
   bookReaderOpen: false,
   bookPage: 1,
@@ -28,6 +29,12 @@ const INITIAL_HUD: HudSnapshot = {
   dialogue: null,
   speaker: null,
   hintPrompt: null,
+  stageBannerText: null,
+  stageBannerAlpha: 0,
+  branchActionPrompt: null,
+  branchActionKind: null,
+  jonesJoined: false,
+  jonesDialogue: null,
   muted: false,
   treeLooted: false,
   gateUnlocked: false,
@@ -44,6 +51,8 @@ const INITIAL_HUD: HudSnapshot = {
   bossIntroRemainingSec: 0,
   bossDefeatActive: false,
   bossDefeatRemainingSec: 0,
+  lv3BossCutsceneActive: false,
+  lv3BossQuote: null,
 };
 
 export default function App() {
@@ -68,7 +77,10 @@ export default function App() {
     }
     if (params.get('autostart') === '1') {
       engine.startGame();
-      if (params.get('level') === '2') {
+      if (params.get('level') === '3') {
+        const zone = params.get('zone') === 'branch' ? 'branch' : 'main';
+        engine.enterLevel3(true, zone);
+      } else if (params.get('level') === '2') {
         engine.enterLevel2(true);
       }
     } else if (params.get('dl') === '1') {
@@ -108,6 +120,10 @@ export default function App() {
             setReleaseModalOpen(false);
             engineRef.current?.startGame();
           }}
+          onStartLevel3={() => {
+            setReleaseModalOpen(false);
+            engineRef.current?.enterLevel3(true, 'main');
+          }}
           muted={hud.muted}
           onToggleMute={() => engineRef.current?.toggleMute()}
           downloadModalOpen={releaseModalOpen}
@@ -127,10 +143,22 @@ export default function App() {
           onDropSlot={(idx) => engineRef.current?.dropInventorySlotAtPlayer(idx)}
           onOpenBook={() => engineRef.current?.toggleBookReader()}
           onThrowSword={() => engineRef.current?.throwSword()}
+          onBranchAction={() => engineRef.current?.triggerBranchAction()}
           onDirection={(dir, active) => engineRef.current?.setVirtualDirection(dir, active)}
           onJump={(pressed) => engineRef.current?.triggerJump(pressed)}
           onPunch={() => engineRef.current?.triggerPunch()}
           onKick={() => engineRef.current?.triggerKick()}
+        />
+      )}
+
+      {/* Jones Companion Greeting & 3-Question Zoomed Quiz */}
+      {hud.state === 'playing' && hud.jonesDialogue && (
+        <JonesDialogueOverlay
+          dialogue={hud.jonesDialogue}
+          onContinueGreeting={() => engineRef.current?.continueJonesGreeting()}
+          onAnswerQuiz={(idx) => engineRef.current?.answerJonesQuiz(idx)}
+          onRetryQuiz={() => engineRef.current?.retryJonesQuiz()}
+          onClose={() => engineRef.current?.closeJonesDialogue()}
         />
       )}
 
@@ -151,6 +179,7 @@ export default function App() {
         onRespawn={() => engineRef.current?.respawnAtEgg()}
         onTitle={() => engineRef.current?.returnToTitle()}
         onReturnLevel1={() => engineRef.current?.returnToLevel1()}
+        onReturnLevel2={() => engineRef.current?.enterLevel2(false, true)}
         onEnterLevel2={() => engineRef.current?.enterLevel2FromModal()}
       />
 

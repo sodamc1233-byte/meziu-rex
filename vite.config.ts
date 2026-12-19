@@ -16,6 +16,7 @@ const PORTABLE_ASSETS: Array<{publicPath: string; inlineKey: string; mime: strin
   {publicPath: 'assets/aistudio/image_6ae2b5ce.png', inlineKey: './assets/aistudio/image_6ae2b5ce.png', mime: 'image/png'},
   {publicPath: 'assets/aistudio/image_06f8470a.png', inlineKey: './assets/aistudio/image_06f8470a.png', mime: 'image/png'},
   {publicPath: 'assets/aistudio/tiktok_video.mp4_9e7a66e8.mp3', inlineKey: './assets/aistudio/tiktok_video.mp4_9e7a66e8.mp3', mime: 'audio/mpeg'},
+  {publicPath: 'logo-xmas.png', inlineKey: './logo-xmas.png', mime: 'image/png'},
 ];
 
 function buildInlineAssetScript(rootDir: string): string {
@@ -50,13 +51,9 @@ async function generatePortableHtml(rootDir: string, cssText: string): Promise<s
 
   const bundledJs = (jsResult.outputFiles?.[0]?.text ?? '').replace(/<\/script>/gi, '<\\/script>');
   const inlineAssetsJs = buildInlineAssetScript(rootDir).replace(/<\/script>/gi, '<\\/script>');
-  const iconSvgPath = path.resolve(rootDir, 'public/icon.svg');
-  const iconHref = fs.existsSync(iconSvgPath)
-    ? `data:image/svg+xml;base64,${fs.readFileSync(iconSvgPath).toString('base64')}`
-    : '';
-  const appleIconPath = path.resolve(rootDir, 'public/apple-touch-icon.png');
-  const appleIconHref = fs.existsSync(appleIconPath)
-    ? `data:image/png;base64,${fs.readFileSync(appleIconPath).toString('base64')}`
+  const logoXmasPath = path.resolve(rootDir, 'public/logo-xmas.png');
+  const logoXmasHref = fs.existsSync(logoXmasPath)
+    ? `data:image/png;base64,${fs.readFileSync(logoXmasPath).toString('base64')}`
     : '';
 
   return `<!doctype html>
@@ -66,8 +63,8 @@ async function generatePortableHtml(rootDir: string, cssText: string): Promise<s
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <title>Meziu Rex | Nekame</title>
     <meta name="description" content="Game hành động giải đố 2.5D Meziu Rex Level 1 phát hành bởi Nekame." />
-    ${iconHref ? `<link rel="icon" type="image/svg+xml" href="${iconHref}" />` : ''}
-    ${appleIconHref ? `<link rel="apple-touch-icon" href="${appleIconHref}" />` : ''}
+    ${logoXmasHref ? `<link rel="icon" type="image/png" href="${logoXmasHref}" />` : ''}
+    ${logoXmasHref ? `<link rel="apple-touch-icon" href="${logoXmasHref}" />` : ''}
     <style>${cssText}</style>
   </head>
   <body data-state="title">
@@ -152,7 +149,7 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         manifestFilename: 'manifest.json',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: ['logo-xmas.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: './',
           name: 'Meziu Rex — Level 1 | Nekame',
@@ -166,13 +163,13 @@ export default defineConfig(() => {
           scope: './',
           icons: [
             {
-              src: './pwa-192x192.png',
+              src: './logo-xmas.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: './pwa-512x512.png',
+              src: './logo-xmas.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
