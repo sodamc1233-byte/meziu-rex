@@ -23,6 +23,35 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   </head>
+  <script>
+  (function() {
+    // Đổi số phiên bản này (ví dụ: 1.0 -> 1.1 -> 1.2) mỗi khi bạn ra bản update mới
+    const CURRENT_VERSION = "1.1";
+    const savedVersion = localStorage.getItem("game_version");
+
+    if (savedVersion !== CURRENT_VERSION) {
+      localStorage.setItem("game_version", CURRENT_VERSION);
+      
+      // Tự động gỡ bỏ Service Worker cũ nếu có
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.getRegistrations().then(function(registrations) {
+          for (let registration of registrations) {
+            registration.unregister();
+          }
+        });
+      }
+
+      // Tự động xóa bộ nhớ đệm cũ và tải lại trang mới nhất
+      if ('caches' in window) {
+        caches.keys().then(function(names) {
+          for (let name of names) caches.delete(name);
+        });
+      }
+
+      window.location.reload(true);
+    }
+  })();
+</script>
   <body data-state="title">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
