@@ -146,32 +146,46 @@ function resolveAssetUrl(src: string): string {
   return src;
 }
 
-function loadImageSafe(src: string, timeoutMs = 4500): Promise<HTMLImageElement | null> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    let settled = false;
-    const finish = (result: HTMLImageElement | null) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      img.onload = null;
-      img.onerror = null;
-      resolve(result);
-    };
+function loadImageSafe(src: string, timeoutMs = 15000): Promise<HTMLImageElement | null> {
+  const resolved = resolveAssetUrl(src);
+  const isDataUrl = resolved.startsWith('data:');
 
-    const timer = window.setTimeout(() => {
-      finish(null);
-    }, timeoutMs);
+  const attempt = (allowRetry: boolean): Promise<HTMLImageElement | null> =>
+    new Promise((resolve) => {
+      const img = new Image();
+      let settled = false;
+      const finish = (result: HTMLImageElement | null) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        img.onload = null;
+        img.onerror = null;
+        if (!result && allowRetry && !isDataUrl) {
+          window.setTimeout(() => {
+            void attempt(false).then(resolve);
+          }, 250);
+          return;
+        }
+        resolve(result);
+      };
 
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      finish(img.naturalWidth > 0 && img.naturalHeight > 0 ? img : null);
-    };
-    img.onerror = () => {
-      finish(null);
-    };
-    img.src = resolveAssetUrl(src);
-  });
+      const timer = window.setTimeout(() => {
+        finish(null);
+      }, timeoutMs);
+
+      if (!isDataUrl) {
+        img.crossOrigin = 'anonymous';
+      }
+      img.onload = () => {
+        finish(img.naturalWidth > 0 && img.naturalHeight > 0 ? img : null);
+      };
+      img.onerror = () => {
+        finish(null);
+      };
+      img.src = resolved;
+    });
+
+  return attempt(true);
 }
 
 function makeCanvas(w: number, h: number): HTMLCanvasElement {
@@ -2488,9 +2502,18 @@ function extractBlackBgCell(
   if (maxX >= minX && maxY >= minY) {
     const bw = maxX - minX + 1;
     const bh = maxY - minY + 1;
-    const dx = Math.round((outW - bw) * 0.5);
-    const dy = alignMode === 'center' ? Math.round((outH - bh) * 0.5) : outH - 12 - bh;
-    ctx.drawImage(tmp, minX, minY, bw, bh, dx, dy, bw, bh);
+    const padX = alignMode === 'center' ? 2 : 4;
+    const padY = alignMode === 'center' ? 2 : 12;
+    const availW = Math.max(1, outW - padX * 2);
+    const availH = Math.max(1, outH - padY - (alignMode === 'center' ? padY : 4));
+    const scale = Math.min(1, availW / bw, availH / bh);
+    const dw = Math.round(bw * scale);
+    const dh = Math.round(bh * scale);
+    const dx = Math.round((outW - dw) * 0.5);
+    const dy = alignMode === 'center' ? Math.round((outH - dh) * 0.5) : outH - padY - dh;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(tmp, minX, minY, bw, bh, dx, dy, dw, dh);
   }
   return c;
 }
@@ -2870,11 +2893,15 @@ function extractXmasPack(
 
   const treeKick = xmasSheet
     ? extractBlackBgCell(xmasSheet, 500, 12, 340, 355, 290, 360, 'bottom', 30, false, treeOpts)
-    : drawProceduralXmasTree('kick');
+    : singleTreeBlack
+      ? treeIdle
+      : drawProceduralXmasTree('kick');
 
   const treeEmpty = xmasSheet
     ? extractBlackBgCell(xmasSheet, 845, 12, 330, 355, 290, 360, 'bottom', 30, false, treeOpts)
-    : drawProceduralXmasTree('empty');
+    : singleTreeBlack
+      ? treeIdle
+      : drawProceduralXmasTree('empty');
 
   const giftFrames: HTMLCanvasElement[] = [];
   if (giftSheetWhite) {
@@ -2917,7 +2944,9 @@ function extractXmasPack(
         unpremultiplyBlackGlow: true,
         dropTinySpecks: false,
       })
-    : drawProceduralSantaHat(true);
+    : singleHatBlack
+      ? hatIdle
+      : drawProceduralSantaHat(true);
 
   return { treeIdle, treeKick, treeEmpty, giftFrames, hatIdle, hatBounce, hatGlow };
 }

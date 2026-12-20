@@ -15,6 +15,8 @@ const PORTABLE_ASSETS: Array<{publicPath: string; inlineKey: string; mime: strin
   {publicPath: 'assets/aistudio/image_c81d6925.png', inlineKey: './assets/aistudio/image_c81d6925.png', mime: 'image/png'},
   {publicPath: 'assets/aistudio/image_6ae2b5ce.png', inlineKey: './assets/aistudio/image_6ae2b5ce.png', mime: 'image/png'},
   {publicPath: 'assets/aistudio/image_06f8470a.png', inlineKey: './assets/aistudio/image_06f8470a.png', mime: 'image/png'},
+  {publicPath: 'assets/aistudio/image_03de6efb.png', inlineKey: './assets/aistudio/image_03de6efb.png', mime: 'image/png'},
+  {publicPath: 'assets/aistudio/image_0aa23e5c.png', inlineKey: './assets/aistudio/image_0aa23e5c.png', mime: 'image/png'},
   {publicPath: 'assets/aistudio/tiktok_video.mp4_9e7a66e8.mp3', inlineKey: './assets/aistudio/tiktok_video.mp4_9e7a66e8.mp3', mime: 'audio/mpeg'},
   {publicPath: 'logo-xmas.png', inlineKey: './logo-xmas.png', mime: 'image/png'},
 ];
