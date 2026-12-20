@@ -149,6 +149,7 @@ export default function App() {
           onThrowSword={() => engineRef.current?.throwSword()}
           onBranchAction={() => engineRef.current?.triggerBranchAction()}
           onDirection={(dir, active) => engineRef.current?.setVirtualDirection(dir, active)}
+          onMoveVector={(x, y) => engineRef.current?.setVirtualMoveVector(x, y)}
           onJump={(pressed) => engineRef.current?.triggerJump(pressed)}
           onPunch={() => engineRef.current?.triggerPunch()}
           onKick={() => engineRef.current?.triggerKick()}

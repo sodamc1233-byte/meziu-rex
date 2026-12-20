@@ -523,6 +523,7 @@ export class MeziuGameEngine {
   // Input hub
   private heldKeys = new Set<string>();
   private virtualHeld = { left: false, right: false, up: false, down: false };
+  private virtualMoveVec = { x: 0, y: 0 };
   private edgeTriggers = { jump: false, punch: false, kick: false };
   private jumpHeld = false;
 
@@ -802,6 +803,7 @@ export class MeziuGameEngine {
   public clearInputs(): void {
     this.heldKeys.clear();
     this.virtualHeld = { left: false, right: false, up: false, down: false };
+    this.virtualMoveVec = { x: 0, y: 0 };
     this.jumpHeld = false;
   }
 
@@ -897,10 +899,26 @@ export class MeziuGameEngine {
     }
   };
 
-  // Public Controls API for On-Screen D-Pad & Buttons
+  // Public Controls API for On-Screen 360° Joystick & Buttons
   public setVirtualDirection(dir: 'left' | 'right' | 'up' | 'down', active: boolean): void {
     this.virtualHeld[dir] = active;
     if (active) this.sound.unlock();
+  }
+
+  public setVirtualMoveVector(dx: number, dy: number): void {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+      this.virtualMoveVec.x = 0;
+      this.virtualMoveVec.y = 0;
+      return;
+    }
+    const mag = Math.hypot(dx, dy);
+    if (mag > 1) {
+      dx /= mag;
+      dy /= mag;
+    }
+    this.virtualMoveVec.x = Math.abs(dx) < 0.001 ? 0 : dx;
+    this.virtualMoveVec.y = Math.abs(dy) < 0.001 ? 0 : dy;
+    if (mag > 0.01) this.sound.unlock();
   }
 
   public triggerJump(pressed: boolean): void {
@@ -2368,7 +2386,11 @@ export class MeziuGameEngine {
   private getVerticalInput(): number {
     const moveUp = this.heldKeys.has('ArrowUp') || this.heldKeys.has('KeyW') || this.virtualHeld.up;
     const moveDown = this.heldKeys.has('ArrowDown') || this.heldKeys.has('KeyS') || this.virtualHeld.down;
-    return (moveDown ? 1 : 0) - (moveUp ? 1 : 0);
+    const kbY = (moveDown ? 1 : 0) - (moveUp ? 1 : 0);
+    if (kbY !== 0) return kbY;
+    if (this.virtualMoveVec.y > 0.35) return 1;
+    if (this.virtualMoveVec.y < -0.35) return -1;
+    return 0;
   }
 
   private updatePlayer(dt: number): void {
@@ -2377,17 +2399,25 @@ export class MeziuGameEngine {
     const moveUp = this.heldKeys.has('ArrowUp') || this.heldKeys.has('KeyW') || this.virtualHeld.up;
     const moveDown = this.heldKeys.has('ArrowDown') || this.heldKeys.has('KeyS') || this.virtualHeld.down;
 
-    let ix = (moveRight ? 1 : 0) - (moveLeft ? 1 : 0);
-    let iy = (moveDown ? 1 : 0) - (moveUp ? 1 : 0);
+    let kbX = (moveRight ? 1 : 0) - (moveLeft ? 1 : 0);
+    let kbY = (moveDown ? 1 : 0) - (moveUp ? 1 : 0);
 
-    if (ix !== 0 && iy !== 0) {
+    if (kbX !== 0 && kbY !== 0) {
       const inv = 1 / Math.SQRT2;
-      ix *= inv;
-      iy *= inv;
+      kbX *= inv;
+      kbY *= inv;
     }
 
-    if (ix > 0) this.facingRight = true;
-    else if (ix < 0) this.facingRight = false;
+    let ix = kbX + this.virtualMoveVec.x;
+    let iy = kbY + this.virtualMoveVec.y;
+    const totalMag = Math.hypot(ix, iy);
+    if (totalMag > 1) {
+      ix /= totalMag;
+      iy /= totalMag;
+    }
+
+    if (ix > 0.04) this.facingRight = true;
+    else if (ix < -0.04) this.facingRight = false;
 
     const hasWings = this.wingBuffTimer > 0;
     const speedMult = hasWings ? WING_SPEED_MULTIPLIER : 1;

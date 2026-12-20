@@ -15,6 +15,7 @@ interface GameHudProps {
   onThrowSword: () => void;
   onBranchAction: () => void;
   onDirection: (dir: 'left' | 'right' | 'up' | 'down', active: boolean) => void;
+  onMoveVector: (x: number, y: number) => void;
   onJump: (pressed: boolean) => void;
   onPunch: () => void;
   onKick: () => void;
@@ -80,6 +81,7 @@ export function GameHud({
   onThrowSword,
   onBranchAction,
   onDirection,
+  onMoveVector,
   onJump,
   onPunch,
   onKick,
@@ -88,88 +90,126 @@ export function GameHud({
   const dpadRef = useRef<HTMLDivElement | null>(null);
   const actionPadRef = useRef<HTMLDivElement | null>(null);
   const joystickPointerIdRef = useRef<number | null>(null);
-  const lastDirsRef = useRef({ up: false, down: false, left: false, right: false });
+  // Keep latest callbacks in refs so HUD re-renders NEVER cancel an active touch hold
+  const onDirectionRef = useRef(onDirection);
+  const onMoveVectorRef = useRef(onMoveVector);
+  const onJumpRef = useRef(onJump);
+  onDirectionRef.current = onDirection;
+  onMoveVectorRef.current = onMoveVector;
+  onJumpRef.current = onJump;
+  // Center of the dynamic floating joystick ring (in CSS px relative to the touch zone's default center)
+  const baseCenterRef = useRef({ x: 0, y: 0 });
   const activeJumpPointersRef = useRef<Set<number>>(new Set());
   const [joystickActive, setJoystickActive] = useState(false);
+  const [baseOffset, setBaseOffset] = useState({ x: 0, y: 0 });
   const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
-  const [activeDirs, setActiveDirs] = useState({
-    up: false,
-    down: false,
-    left: false,
-    right: false,
-  });
-
-  const applyDirectionState = useCallback(
-    (next: { up: boolean; down: boolean; left: boolean; right: boolean }) => {
-      const prev = lastDirsRef.current;
-      let changed = false;
-      (['up', 'down', 'left', 'right'] as const).forEach((dir) => {
-        if (prev[dir] !== next[dir]) {
-          changed = true;
-          onDirection(dir, next[dir]);
-        }
-      });
-      if (changed) {
-        lastDirsRef.current = next;
-        setActiveDirs(next);
-      }
-    },
-    [onDirection]
-  );
+  const [stickAngleDeg, setStickAngleDeg] = useState<number | null>(null);
 
   const clearAllVirtualInputs = useCallback(() => {
     joystickPointerIdRef.current = null;
     activeJumpPointersRef.current.clear();
+    baseCenterRef.current = { x: 0, y: 0 };
     setJoystickActive(false);
+    setBaseOffset({ x: 0, y: 0 });
     setKnobOffset({ x: 0, y: 0 });
-    lastDirsRef.current = { up: false, down: false, left: false, right: false };
-    setActiveDirs({ up: false, down: false, left: false, right: false });
+    setStickAngleDeg(null);
+    onMoveVectorRef.current(0, 0);
     (['up', 'down', 'left', 'right'] as const).forEach((dir) => {
-      onDirection(dir, false);
+      onDirectionRef.current(dir, false);
     });
-    onJump(false);
-  }, [onDirection, onJump]);
+    onJumpRef.current(false);
+  }, []);
 
   const updateJoystickFromClientPoint = useCallback(
-    (clientX: number, clientY: number) => {
+    (clientX: number, clientY: number, isInitialTouch: boolean) => {
       const el = dpadRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
-      const cx = rect.left + rect.width * 0.5;
-      const cy = rect.top + rect.height * 0.5;
-      const maxRadius = rect.width * 0.31;
-      const deadzone = 10;
+      // Default resting ring center sits slightly inward from bottom-left of the generous touch zone
+      const anchorX = rect.left + rect.width * 0.44;
+      const anchorY = rect.top + rect.height * 0.56;
+      const maxRadius = 42;
+      const deadzone = 5;
+      // Short throw ramp: reach full 100% speed after dragging just ~72% of ring radius (~30px)
+      const fullSpeedRadius = maxRadius * 0.72;
 
-      let dx = clientX - cx;
-      let dy = clientY - cy;
+      if (isInitialTouch) {
+        // Re-center ring cleanly under finger so any tap inside the zone immediately grabs it
+        const initialBaseX = clientX - anchorX;
+        const initialBaseY = clientY - anchorY;
+        const maxInitShift = 56;
+        const initDist = Math.hypot(initialBaseX, initialBaseY);
+        const clampedX = initDist > maxInitShift ? (initialBaseX / initDist) * maxInitShift : initialBaseX;
+        const clampedY = initDist > maxInitShift ? (initialBaseY / initDist) * maxInitShift : initialBaseY;
+        baseCenterRef.current = { x: clampedX, y: clampedY };
+        setBaseOffset({ x: clampedX, y: clampedY });
+        setKnobOffset({ x: 0, y: 0 });
+        setStickAngleDeg(null);
+        onMoveVectorRef.current(0, 0);
+        return;
+      }
+
+      let baseX = baseCenterRef.current.x;
+      let baseY = baseCenterRef.current.y;
+      let dx = clientX - (anchorX + baseX);
+      let dy = clientY - (anchorY + baseY);
       const dist = Math.hypot(dx, dy);
 
       if (dist > maxRadius && dist > 0) {
-        const scale = maxRadius / dist;
-        dx *= scale;
-        dy *= scale;
+        // Free Fire floating follow: slide the base ring along with your finger so you can drag anywhere
+        const nx = dx / dist;
+        const ny = dy / dist;
+        const overflow = dist - maxRadius;
+        baseX += nx * overflow;
+        baseY += ny * overflow;
+
+        // Keep ring comfortably inside the left side of the screen
+        const minWorldX = 48;
+        const maxWorldX = typeof window !== 'undefined' ? Math.max(180, window.innerWidth * 0.46) : 520;
+        const minWorldY = 64;
+        const maxWorldY = typeof window !== 'undefined' ? Math.max(180, window.innerHeight - 48) : 680;
+        const clampedWorldX = Math.max(minWorldX, Math.min(maxWorldX, anchorX + baseX));
+        const clampedWorldY = Math.max(minWorldY, Math.min(maxWorldY, anchorY + baseY));
+        baseX = clampedWorldX - anchorX;
+        baseY = clampedWorldY - anchorY;
+
+        baseCenterRef.current = { x: baseX, y: baseY };
+        setBaseOffset({ x: baseX, y: baseY });
+
+        dx = nx * maxRadius;
+        dy = ny * maxRadius;
       }
 
       setKnobOffset({ x: dx, y: dy });
 
       if (dist < deadzone) {
-        applyDirectionState({ up: false, down: false, left: false, right: false });
+        setStickAngleDeg(null);
+        onMoveVectorRef.current(0, 0);
         return;
       }
 
-      const nx = dx / Math.max(dist, 0.001);
-      const ny = dy / Math.max(dist, 0.001);
-      // 8-way sector threshold (cos 67.5° ≈ 0.383)
-      const sector = 0.383;
-      applyDirectionState({
-        right: nx > sector,
-        left: nx < -sector,
-        down: ny > sector,
-        up: ny < -sector,
-      });
+      const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI + 90;
+      setStickAngleDeg(angleDeg);
+
+      // Continuous 360-degree analog vector with smooth fast ramp to full run speed
+      const clampedMag = Math.min(1, (dist - deadzone) / Math.max(1, fullSpeedRadius - deadzone));
+      const smoothMag = clampedMag * clampedMag * (3 - 2 * clampedMag); // smoothstep
+      const dirX = dx / Math.max(Math.hypot(dx, dy), 0.001);
+      const dirY = dy / Math.max(Math.hypot(dx, dy), 0.001);
+      onMoveVectorRef.current(dirX * smoothMag, dirY * smoothMag);
     },
-    [applyDirectionState]
+    []
   );
+
+  const endJoystick = useCallback(() => {
+    joystickPointerIdRef.current = null;
+    baseCenterRef.current = { x: 0, y: 0 };
+    setJoystickActive(false);
+    setBaseOffset({ x: 0, y: 0 });
+    setKnobOffset({ x: 0, y: 0 });
+    setStickAngleDeg(null);
+    onMoveVectorRef.current(0, 0);
+  }, []);
 
   const handleJoystickPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -178,45 +218,44 @@ export function GameHud({
       if (joystickPointerIdRef.current !== null && joystickPointerIdRef.current !== e.pointerId) {
         return;
       }
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore if pointer capture is unavailable in synthetic environments
-      }
       joystickPointerIdRef.current = e.pointerId;
       setJoystickActive(true);
-      updateJoystickFromClientPoint(e.clientX, e.clientY);
+      updateJoystickFromClientPoint(e.clientX, e.clientY, true);
     },
     [updateJoystickFromClientPoint]
   );
 
-  const handleJoystickPointerMove = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
+  // Track joystick strictly at window level so dragging anywhere on screen NEVER drops until finger lifts
+  useEffect(() => {
+    const onWindowPointerMove = (e: PointerEvent) => {
       if (joystickPointerIdRef.current !== e.pointerId) return;
       e.preventDefault();
-      updateJoystickFromClientPoint(e.clientX, e.clientY);
-    },
-    [updateJoystickFromClientPoint]
-  );
-
-  const handleJoystickPointerEnd = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
+      updateJoystickFromClientPoint(e.clientX, e.clientY, false);
+    };
+    const onWindowPointerEnd = (e: PointerEvent) => {
       if (joystickPointerIdRef.current !== e.pointerId) return;
-      e.preventDefault();
-      joystickPointerIdRef.current = null;
-      try {
-        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-          e.currentTarget.releasePointerCapture(e.pointerId);
-        }
-      } catch {
-        // Ignore release errors
+      endJoystick();
+    };
+    const onWindowBlur = () => {
+      if (joystickPointerIdRef.current !== null) {
+        endJoystick();
       }
-      setJoystickActive(false);
-      setKnobOffset({ x: 0, y: 0 });
-      applyDirectionState({ up: false, down: false, left: false, right: false });
-    },
-    [applyDirectionState]
-  );
+      if (activeJumpPointersRef.current.size > 0) {
+        activeJumpPointersRef.current.clear();
+        onJumpRef.current(false);
+      }
+    };
+    window.addEventListener('pointermove', onWindowPointerMove, { passive: false });
+    window.addEventListener('pointerup', onWindowPointerEnd, { passive: true });
+    window.addEventListener('pointercancel', onWindowPointerEnd, { passive: true });
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('pointerup', onWindowPointerEnd);
+      window.removeEventListener('pointercancel', onWindowPointerEnd);
+      window.removeEventListener('blur', onWindowBlur);
+    };
+  }, [updateJoystickFromClientPoint, endJoystick]);
 
   const handleJumpPointerDown = useCallback(
     (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -260,14 +299,12 @@ export function GameHud({
     };
     nodes.forEach((node) => {
       node.addEventListener('contextmenu', preventNative, { passive: false });
-      node.addEventListener('touchstart', preventNative, { passive: false });
       node.addEventListener('touchmove', preventNative, { passive: false });
       node.addEventListener('selectstart', preventNative, { passive: false });
     });
     return () => {
       nodes.forEach((node) => {
         node.removeEventListener('contextmenu', preventNative);
-        node.removeEventListener('touchstart', preventNative);
         node.removeEventListener('touchmove', preventNative);
         node.removeEventListener('selectstart', preventNative);
       });
@@ -278,7 +315,8 @@ export function GameHud({
     return () => {
       clearAllVirtualInputs();
     };
-  }, [clearAllVirtualInputs]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleSlotClick = (slotIdx: number, hasItem: boolean) => {
     if (!hasItem) {
@@ -520,71 +558,82 @@ export function GameHud({
 
       {/* Bottom Controls + Contextual World Hint */}
       <div className="flex items-end justify-between gap-2">
-        {/* Bottom-Left: Single Circular Virtual Joystick (8-Way Drag & Tap) */}
+        {/* Bottom-Left: Free Fire-Style 360° Dynamic Floating Analog Joystick */}
         <div
           ref={dpadRef}
           onContextMenu={(e) => e.preventDefault()}
           onPointerDown={handleJoystickPointerDown}
-          onPointerMove={handleJoystickPointerMove}
-          onPointerUp={handleJoystickPointerEnd}
-          onPointerCancel={handleJoystickPointerEnd}
-          onLostPointerCapture={handleJoystickPointerEnd}
           data-testid="circular-joystick"
-          className={`relative w-32 h-32 sm:w-36 sm:h-36 shrink-0 rounded-full bg-[#1a1f18]/60 border-2 shadow-[0_6px_18px_rgba(0,0,0,0.48),inset_0_3px_10px_rgba(0,0,0,0.5)] backdrop-blur-[2px] flex items-center justify-center transition-opacity cursor-pointer game-touch-control ${
-            joystickActive ? 'border-[#e5c158]/80' : 'border-[#7b7058]/65'
-          } ${controlsLocked ? 'pointer-events-none opacity-45' : 'pointer-events-auto'}`}
+          className={`relative w-44 h-40 sm:w-52 sm:h-44 shrink-0 flex items-center justify-center cursor-pointer game-touch-control ${
+            controlsLocked ? 'pointer-events-none opacity-45' : 'pointer-events-auto'
+          }`}
           role="application"
-          aria-label="Cần xoay di chuyển"
+          aria-label="Cần xoay di chuyển 360 độ"
         >
-          {/* Subtle inner guide ring */}
-          <div className="absolute inset-3 rounded-full border border-[#8c7e62]/25 pointer-events-none" />
-
-          {/* Directional indicator glyphs on the single ring */}
-          <span
-            aria-hidden="true"
-            className={`absolute top-2.5 left-1/2 -translate-x-1/2 text-[10px] leading-none pointer-events-none transition-colors ${
-              activeDirs.up ? 'text-[#fde68a]' : 'text-[#b5ac96]/55'
-            }`}
-          >
-            ▲
-          </span>
-          <span
-            aria-hidden="true"
-            className={`absolute bottom-2.5 left-1/2 -translate-x-1/2 text-[10px] leading-none pointer-events-none transition-colors ${
-              activeDirs.down ? 'text-[#fde68a]' : 'text-[#b5ac96]/55'
-            }`}
-          >
-            ▼
-          </span>
-          <span
-            aria-hidden="true"
-            className={`absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] leading-none pointer-events-none transition-colors ${
-              activeDirs.left ? 'text-[#fde68a]' : 'text-[#b5ac96]/55'
-            }`}
-          >
-            ◀
-          </span>
-          <span
-            aria-hidden="true"
-            className={`absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] leading-none pointer-events-none transition-colors ${
-              activeDirs.right ? 'text-[#fde68a]' : 'text-[#b5ac96]/55'
-            }`}
-          >
-            ▶
-          </span>
-
-          {/* Movable single circular thumb knob */}
+          {/* Floating outer circular ring — follows finger smoothly across 360° */}
           <div
-            className={`w-14 h-14 sm:w-16 sm:h-16 rounded-full border-2 pointer-events-none flex items-center justify-center ${
+            className={`relative w-28 h-28 sm:w-32 sm:h-32 rounded-full bg-[#1a1f18]/58 border-2 shadow-[0_6px_18px_rgba(0,0,0,0.48),inset_0_3px_10px_rgba(0,0,0,0.5)] backdrop-blur-[2px] flex items-center justify-center pointer-events-none ${
               joystickActive
-                ? 'bg-[#7d7158]/95 border-[#f3d98b] shadow-[0_0_16px_rgba(243,217,139,0.5),inset_0_2px_4px_rgba(255,255,255,0.2)] transition-none'
-                : 'bg-[#544d3e]/92 border-[#a89a78]/85 shadow-[0_4px_12px_rgba(0,0,0,0.5),inset_0_2px_4px_rgba(255,255,255,0.12)] transition-transform duration-100 ease-out'
+                ? 'border-[#e5c158]/85 transition-none'
+                : 'border-[#7b7058]/65 transition-transform duration-150 ease-out'
             }`}
             style={{
-              transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
+              left: '-6%',
+              top: '6%',
+              transform: `translate3d(${baseOffset.x}px, ${baseOffset.y}px, 0)`,
             }}
           >
-            <div className="w-5 h-5 rounded-full bg-[#383328]/70 border border-[#d6c28f]/35 pointer-events-none" />
+            {/* Inner guide ring */}
+            <div className="absolute inset-2.5 rounded-full border border-[#8c7e62]/25 pointer-events-none" />
+
+            {/* Live 360° directional glow arc pointer (Free Fire style) */}
+            {stickAngleDeg !== null && (
+              <div
+                aria-hidden="true"
+                className="absolute inset-0 rounded-full pointer-events-none"
+                style={{
+                  transform: `rotate(${stickAngleDeg}deg)`,
+                }}
+              >
+                <div
+                  className="w-full h-full rounded-full"
+                  style={{
+                    background:
+                      'conic-gradient(from -28deg, rgba(253, 230, 138, 0.55) 0deg, rgba(253, 230, 138, 0.14) 28deg, rgba(253, 230, 138, 0) 56deg, rgba(253, 230, 138, 0) 304deg, rgba(253, 230, 138, 0.14) 332deg, rgba(253, 230, 138, 0.55) 360deg)',
+                    WebkitMask:
+                      'radial-gradient(farthest-side, transparent calc(100% - 10px), #000 calc(100% - 9px))',
+                    mask: 'radial-gradient(farthest-side, transparent calc(100% - 10px), #000 calc(100% - 9px))',
+                  }}
+                />
+                <span className="absolute top-1 left-1/2 -translate-x-1/2 text-[9px] leading-none text-[#fef08a] drop-shadow-[0_0_4px_rgba(253,224,71,0.9)]">
+                  ▲
+                </span>
+              </div>
+            )}
+
+            {/* Subtle compass reference ticks when idle */}
+            {stickAngleDeg === null && (
+              <>
+                <span aria-hidden="true" className="absolute top-2 left-1/2 -translate-x-1/2 text-[8px] leading-none text-[#b5ac96]/45 pointer-events-none">▲</span>
+                <span aria-hidden="true" className="absolute bottom-2 left-1/2 -translate-x-1/2 text-[8px] leading-none text-[#b5ac96]/45 pointer-events-none">▼</span>
+                <span aria-hidden="true" className="absolute left-2 top-1/2 -translate-y-1/2 text-[8px] leading-none text-[#b5ac96]/45 pointer-events-none">◀</span>
+                <span aria-hidden="true" className="absolute right-2 top-1/2 -translate-y-1/2 text-[8px] leading-none text-[#b5ac96]/45 pointer-events-none">▶</span>
+              </>
+            )}
+
+            {/* Movable single circular thumb knob */}
+            <div
+              className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full border-2 pointer-events-none flex items-center justify-center ${
+                joystickActive
+                  ? 'bg-[#82755a]/96 border-[#f5dc8f] shadow-[0_0_18px_rgba(243,217,139,0.55),inset_0_2px_4px_rgba(255,255,255,0.22)] transition-none'
+                  : 'bg-[#544d3e]/92 border-[#a89a78]/85 shadow-[0_4px_12px_rgba(0,0,0,0.5),inset_0_2px_4px_rgba(255,255,255,0.12)] transition-transform duration-150 ease-out'
+              }`}
+              style={{
+                transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
+              }}
+            >
+              <div className="w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-[#383328]/70 border border-[#d6c28f]/40 pointer-events-none" />
+            </div>
           </div>
         </div>
 
