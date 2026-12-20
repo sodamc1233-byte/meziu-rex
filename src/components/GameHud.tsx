@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BookOpen, Feather, Pause, RotateCcw, Swords, Volume2, VolumeX } from 'lucide-react';
 import type { HudSnapshot, ItemId } from '../game/types';
 import { BOSS_PHASE2_HP_THRESHOLD, ITEM_METADATA } from '../game/rules';
@@ -85,6 +85,200 @@ export function GameHud({
   onKick,
 }: GameHudProps) {
   const lastTapRef = useRef<{ slot: number; time: number }>({ slot: -1, time: 0 });
+  const dpadRef = useRef<HTMLDivElement | null>(null);
+  const actionPadRef = useRef<HTMLDivElement | null>(null);
+  const joystickPointerIdRef = useRef<number | null>(null);
+  const lastDirsRef = useRef({ up: false, down: false, left: false, right: false });
+  const activeJumpPointersRef = useRef<Set<number>>(new Set());
+  const [joystickActive, setJoystickActive] = useState(false);
+  const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
+  const [activeDirs, setActiveDirs] = useState({
+    up: false,
+    down: false,
+    left: false,
+    right: false,
+  });
+
+  const applyDirectionState = useCallback(
+    (next: { up: boolean; down: boolean; left: boolean; right: boolean }) => {
+      const prev = lastDirsRef.current;
+      let changed = false;
+      (['up', 'down', 'left', 'right'] as const).forEach((dir) => {
+        if (prev[dir] !== next[dir]) {
+          changed = true;
+          onDirection(dir, next[dir]);
+        }
+      });
+      if (changed) {
+        lastDirsRef.current = next;
+        setActiveDirs(next);
+      }
+    },
+    [onDirection]
+  );
+
+  const clearAllVirtualInputs = useCallback(() => {
+    joystickPointerIdRef.current = null;
+    activeJumpPointersRef.current.clear();
+    setJoystickActive(false);
+    setKnobOffset({ x: 0, y: 0 });
+    lastDirsRef.current = { up: false, down: false, left: false, right: false };
+    setActiveDirs({ up: false, down: false, left: false, right: false });
+    (['up', 'down', 'left', 'right'] as const).forEach((dir) => {
+      onDirection(dir, false);
+    });
+    onJump(false);
+  }, [onDirection, onJump]);
+
+  const updateJoystickFromClientPoint = useCallback(
+    (clientX: number, clientY: number) => {
+      const el = dpadRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const cx = rect.left + rect.width * 0.5;
+      const cy = rect.top + rect.height * 0.5;
+      const maxRadius = rect.width * 0.31;
+      const deadzone = 10;
+
+      let dx = clientX - cx;
+      let dy = clientY - cy;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist > maxRadius && dist > 0) {
+        const scale = maxRadius / dist;
+        dx *= scale;
+        dy *= scale;
+      }
+
+      setKnobOffset({ x: dx, y: dy });
+
+      if (dist < deadzone) {
+        applyDirectionState({ up: false, down: false, left: false, right: false });
+        return;
+      }
+
+      const nx = dx / Math.max(dist, 0.001);
+      const ny = dy / Math.max(dist, 0.001);
+      // 8-way sector threshold (cos 67.5° ≈ 0.383)
+      const sector = 0.383;
+      applyDirectionState({
+        right: nx > sector,
+        left: nx < -sector,
+        down: ny > sector,
+        up: ny < -sector,
+      });
+    },
+    [applyDirectionState]
+  );
+
+  const handleJoystickPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (joystickPointerIdRef.current !== null && joystickPointerIdRef.current !== e.pointerId) {
+        return;
+      }
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is unavailable in synthetic environments
+      }
+      joystickPointerIdRef.current = e.pointerId;
+      setJoystickActive(true);
+      updateJoystickFromClientPoint(e.clientX, e.clientY);
+    },
+    [updateJoystickFromClientPoint]
+  );
+
+  const handleJoystickPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (joystickPointerIdRef.current !== e.pointerId) return;
+      e.preventDefault();
+      updateJoystickFromClientPoint(e.clientX, e.clientY);
+    },
+    [updateJoystickFromClientPoint]
+  );
+
+  const handleJoystickPointerEnd = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (joystickPointerIdRef.current !== e.pointerId) return;
+      e.preventDefault();
+      joystickPointerIdRef.current = null;
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore release errors
+      }
+      setJoystickActive(false);
+      setKnobOffset({ x: 0, y: 0 });
+      applyDirectionState({ up: false, down: false, left: false, right: false });
+    },
+    [applyDirectionState]
+  );
+
+  const handleJumpPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore synthetic pointer capture errors
+      }
+      const wasEmpty = activeJumpPointersRef.current.size === 0;
+      activeJumpPointersRef.current.add(e.pointerId);
+      if (wasEmpty) onJump(true);
+    },
+    [onJump]
+  );
+
+  const handleJumpPointerEnd = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+      if (!activeJumpPointersRef.current.has(e.pointerId)) return;
+      activeJumpPointersRef.current.delete(e.pointerId);
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore release errors
+      }
+      if (activeJumpPointersRef.current.size === 0) onJump(false);
+    },
+    [onJump]
+  );
+
+  useEffect(() => {
+    const nodes = [dpadRef.current, actionPadRef.current].filter(
+      (node): node is HTMLDivElement => node !== null
+    );
+    const preventNative = (event: Event) => {
+      event.preventDefault();
+    };
+    nodes.forEach((node) => {
+      node.addEventListener('contextmenu', preventNative, { passive: false });
+      node.addEventListener('touchstart', preventNative, { passive: false });
+      node.addEventListener('touchmove', preventNative, { passive: false });
+      node.addEventListener('selectstart', preventNative, { passive: false });
+    });
+    return () => {
+      nodes.forEach((node) => {
+        node.removeEventListener('contextmenu', preventNative);
+        node.removeEventListener('touchstart', preventNative);
+        node.removeEventListener('touchmove', preventNative);
+        node.removeEventListener('selectstart', preventNative);
+      });
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearAllVirtualInputs();
+    };
+  }, [clearAllVirtualInputs]);
 
   const handleSlotClick = (slotIdx: number, hasItem: boolean) => {
     if (!hasItem) {
@@ -106,8 +300,17 @@ export function GameHud({
   const playerHpPct = Math.max(0, Math.min(100, (hud.playerHp / hud.playerMaxHp) * 100));
   void BOSS_PHASE2_HP_THRESHOLD;
 
+  useEffect(() => {
+    if (controlsLocked) {
+      clearAllVirtualInputs();
+    }
+  }, [controlsLocked, clearAllVirtualInputs]);
+
   return (
-    <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-3 sm:p-5">
+    <div
+      className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-3 sm:p-5 game-touch-control"
+      onContextMenu={(e) => e.preventDefault()}
+    >
       {/* Top Perimeter Stack */}
       <div className="flex flex-col gap-2">
         {/* Top Row: Backpack + Steps + Level 2 HP + Publisher & Utilities */}
@@ -317,63 +520,72 @@ export function GameHud({
 
       {/* Bottom Controls + Contextual World Hint */}
       <div className="flex items-end justify-between gap-2">
-        {/* Bottom-Left: Tactile Stone/Bronze D-Pad */}
+        {/* Bottom-Left: Single Circular Virtual Joystick (8-Way Drag & Tap) */}
         <div
-          className={`relative w-32 h-32 sm:w-36 sm:h-36 shrink-0 transition-opacity ${
-            controlsLocked ? 'pointer-events-none opacity-45' : 'pointer-events-auto'
-          }`}
-          role="group"
-          aria-label="Phím điều hướng"
+          ref={dpadRef}
+          onContextMenu={(e) => e.preventDefault()}
+          onPointerDown={handleJoystickPointerDown}
+          onPointerMove={handleJoystickPointerMove}
+          onPointerUp={handleJoystickPointerEnd}
+          onPointerCancel={handleJoystickPointerEnd}
+          onLostPointerCapture={handleJoystickPointerEnd}
+          data-testid="circular-joystick"
+          className={`relative w-32 h-32 sm:w-36 sm:h-36 shrink-0 rounded-full bg-[#1a1f18]/60 border-2 shadow-[0_6px_18px_rgba(0,0,0,0.48),inset_0_3px_10px_rgba(0,0,0,0.5)] backdrop-blur-[2px] flex items-center justify-center transition-opacity cursor-pointer game-touch-control ${
+            joystickActive ? 'border-[#e5c158]/80' : 'border-[#7b7058]/65'
+          } ${controlsLocked ? 'pointer-events-none opacity-45' : 'pointer-events-auto'}`}
+          role="application"
+          aria-label="Cần xoay di chuyển"
         >
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label="Đi lên"
-            onPointerDown={() => onDirection('up', true)}
-            onPointerUp={() => onDirection('up', false)}
-            onPointerLeave={() => onDirection('up', false)}
-            onPointerCancel={() => onDirection('up', false)}
-            className="absolute top-0 left-1/3 w-1/3 h-[38%] rounded-t-xl bg-[#544d3e]/90 active:bg-[#756b56] border-2 border-[#231f18] shadow-inner flex items-center justify-center text-[#d9d2bf]"
+          {/* Subtle inner guide ring */}
+          <div className="absolute inset-3 rounded-full border border-[#8c7e62]/25 pointer-events-none" />
+
+          {/* Directional indicator glyphs on the single ring */}
+          <span
+            aria-hidden="true"
+            className={`absolute top-2.5 left-1/2 -translate-x-1/2 text-[10px] leading-none pointer-events-none transition-colors ${
+              activeDirs.up ? 'text-[#fde68a]' : 'text-[#b5ac96]/55'
+            }`}
           >
-            <span className="text-xs font-bold">▲</span>
-          </button>
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label="Đi xuống"
-            onPointerDown={() => onDirection('down', true)}
-            onPointerUp={() => onDirection('down', false)}
-            onPointerLeave={() => onDirection('down', false)}
-            onPointerCancel={() => onDirection('down', false)}
-            className="absolute bottom-0 left-1/3 w-1/3 h-[38%] rounded-b-xl bg-[#544d3e]/90 active:bg-[#756b56] border-2 border-[#231f18] shadow-inner flex items-center justify-center text-[#d9d2bf]"
+            ▲
+          </span>
+          <span
+            aria-hidden="true"
+            className={`absolute bottom-2.5 left-1/2 -translate-x-1/2 text-[10px] leading-none pointer-events-none transition-colors ${
+              activeDirs.down ? 'text-[#fde68a]' : 'text-[#b5ac96]/55'
+            }`}
           >
-            <span className="text-xs font-bold">▼</span>
-          </button>
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label="Đi sang trái"
-            onPointerDown={() => onDirection('left', true)}
-            onPointerUp={() => onDirection('left', false)}
-            onPointerLeave={() => onDirection('left', false)}
-            onPointerCancel={() => onDirection('left', false)}
-            className="absolute left-0 top-1/3 w-[38%] h-1/3 rounded-l-xl bg-[#544d3e]/90 active:bg-[#756b56] border-2 border-[#231f18] shadow-inner flex items-center justify-center text-[#d9d2bf]"
+            ▼
+          </span>
+          <span
+            aria-hidden="true"
+            className={`absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] leading-none pointer-events-none transition-colors ${
+              activeDirs.left ? 'text-[#fde68a]' : 'text-[#b5ac96]/55'
+            }`}
           >
-            <span className="text-xs font-bold">◀</span>
-          </button>
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label="Đi sang phải"
-            onPointerDown={() => onDirection('right', true)}
-            onPointerUp={() => onDirection('right', false)}
-            onPointerLeave={() => onDirection('right', false)}
-            onPointerCancel={() => onDirection('right', false)}
-            className="absolute right-0 top-1/3 w-[38%] h-1/3 rounded-r-xl bg-[#544d3e]/90 active:bg-[#756b56] border-2 border-[#231f18] shadow-inner flex items-center justify-center text-[#d9d2bf]"
+            ◀
+          </span>
+          <span
+            aria-hidden="true"
+            className={`absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] leading-none pointer-events-none transition-colors ${
+              activeDirs.right ? 'text-[#fde68a]' : 'text-[#b5ac96]/55'
+            }`}
           >
-            <span className="text-xs font-bold">▶</span>
-          </button>
-          <div className="absolute left-1/3 top-1/3 w-1/3 h-1/3 bg-[#464033] border border-[#231f18] pointer-events-none" />
+            ▶
+          </span>
+
+          {/* Movable single circular thumb knob */}
+          <div
+            className={`w-14 h-14 sm:w-16 sm:h-16 rounded-full border-2 pointer-events-none flex items-center justify-center ${
+              joystickActive
+                ? 'bg-[#7d7158]/95 border-[#f3d98b] shadow-[0_0_16px_rgba(243,217,139,0.5),inset_0_2px_4px_rgba(255,255,255,0.2)] transition-none'
+                : 'bg-[#544d3e]/92 border-[#a89a78]/85 shadow-[0_4px_12px_rgba(0,0,0,0.5),inset_0_2px_4px_rgba(255,255,255,0.12)] transition-transform duration-100 ease-out'
+            }`}
+            style={{
+              transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
+            }}
+          >
+            <div className="w-5 h-5 rounded-full bg-[#383328]/70 border border-[#d6c28f]/35 pointer-events-none" />
+          </div>
         </div>
 
         {/* Center Branch Action Button & Contextual Hint Line */}
@@ -383,11 +595,12 @@ export function GameHud({
               type="button"
               tabIndex={-1}
               data-testid="branch-action-btn"
+              onContextMenu={(e) => e.preventDefault()}
               onClick={(e) => {
                 e.currentTarget.blur();
                 onBranchAction();
               }}
-              className="bg-[#18261e]/95 hover:bg-[#233a2d] border-2 border-[#6ee7b7] text-[#ecfdf5] text-xs sm:text-sm font-bold px-4 py-2 rounded-xl shadow-[0_6px_18px_rgba(0,0,0,0.65)] transition-colors"
+              className="bg-[#18261e]/95 hover:bg-[#233a2d] border-2 border-[#6ee7b7] text-[#ecfdf5] text-xs sm:text-sm font-bold px-4 py-2 rounded-xl shadow-[0_6px_18px_rgba(0,0,0,0.65)] transition-colors game-touch-control"
             >
               {hud.branchActionPrompt}
             </button>
@@ -401,7 +614,9 @@ export function GameHud({
 
         {/* Bottom-Right: Tactile Jump, Throw Sword, Attack/Slash (15s CD), Kick (10s CD) / Tail Whip (15s CD) */}
         <div
-          className={`relative w-44 h-36 sm:w-48 sm:h-40 shrink-0 transition-opacity ${
+          ref={actionPadRef}
+          onContextMenu={(e) => e.preventDefault()}
+          className={`relative w-44 h-36 sm:w-48 sm:h-40 shrink-0 transition-opacity game-touch-control ${
             controlsLocked ? 'pointer-events-none opacity-45' : 'pointer-events-auto'
           }`}
         >
@@ -412,18 +627,19 @@ export function GameHud({
               tabIndex={-1}
               data-testid="hud-throw-sword-btn"
               aria-label={hud.hasDagger ? 'Ném Dao Thủy Quái (G)' : hud.hasSword ? 'Ném kiếm (G)' : 'Cướp / Nhặt dao (G)'}
+              onContextMenu={(e) => e.preventDefault()}
               onClick={(e) => {
                 e.currentTarget.blur();
                 onThrowSword();
               }}
-              className={`absolute left-2 top-0 w-14 h-14 sm:w-16 sm:h-16 rounded-full active:scale-95 border-2 shadow-[0_4px_10px_rgba(0,0,0,0.45)] flex flex-col items-center justify-center ${
+              className={`absolute left-2 top-0 w-14 h-14 sm:w-16 sm:h-16 rounded-full active:scale-95 border-2 shadow-[0_4px_10px_rgba(0,0,0,0.45)] flex flex-col items-center justify-center game-touch-control ${
                 hud.hasDagger
                   ? 'bg-[#1e2d35]/95 border-[#7dd3fc] text-[#e0f2fe]'
                   : 'bg-[#3f3829]/92 border-[#d4b86a] text-[#fde68a]'
               }`}
             >
-              <span className="text-[11px] font-extrabold tracking-tight">G</span>
-              <span className="text-[10px] font-bold">{hasAnyBlade ? 'Ném' : 'Nhặt'}</span>
+              <span className="text-[11px] font-extrabold tracking-tight pointer-events-none">G</span>
+              <span className="text-[10px] font-bold pointer-events-none">{hasAnyBlade ? 'Ném' : 'Nhặt'}</span>
             </button>
           )}
 
@@ -432,14 +648,15 @@ export function GameHud({
             type="button"
             tabIndex={-1}
             aria-label="Nhảy (Space)"
-            onPointerDown={() => onJump(true)}
-            onPointerUp={() => onJump(false)}
-            onPointerLeave={() => onJump(false)}
-            onPointerCancel={() => onJump(false)}
-            className="absolute right-1 top-0 w-16 h-16 sm:w-[70px] sm:h-[70px] rounded-full bg-[#4f483a]/92 active:scale-95 border-2 border-[#8c7e62] shadow-[0_4px_10px_rgba(0,0,0,0.45)] flex flex-col items-center justify-center text-[#eee7d1]"
+            onContextMenu={(e) => e.preventDefault()}
+            onPointerDown={handleJumpPointerDown}
+            onPointerUp={handleJumpPointerEnd}
+            onPointerCancel={handleJumpPointerEnd}
+            onLostPointerCapture={handleJumpPointerEnd}
+            className="absolute right-1 top-0 w-16 h-16 sm:w-[70px] sm:h-[70px] rounded-full bg-[#4f483a]/92 active:scale-95 border-2 border-[#8c7e62] shadow-[0_4px_10px_rgba(0,0,0,0.45)] flex flex-col items-center justify-center text-[#eee7d1] game-touch-control"
           >
-            <span className="text-sm font-bold leading-none">▲</span>
-            <span className="text-[11px] font-bold mt-0.5">Nhảy</span>
+            <span className="text-sm font-bold leading-none pointer-events-none">▲</span>
+            <span className="text-[11px] font-bold mt-0.5 pointer-events-none">Nhảy</span>
           </button>
 
           {/* Primary Attack / 4-Way Sword Slash (15s cooldown) */}
@@ -460,11 +677,12 @@ export function GameHud({
                         ? 'Chém kiếm 4 hướng (J)'
                         : 'Đánh (J)'
                 }
+                onContextMenu={(e) => e.preventDefault()}
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onPunch();
                 }}
-                className={`absolute left-2 bottom-1 w-16 h-16 sm:w-[70px] sm:h-[70px] rounded-full border-2 shadow-[0_4px_10px_rgba(0,0,0,0.45)] flex flex-col items-center justify-center transition-all ${
+                className={`absolute left-2 bottom-1 w-16 h-16 sm:w-[70px] sm:h-[70px] rounded-full border-2 shadow-[0_4px_10px_rgba(0,0,0,0.45)] flex flex-col items-center justify-center transition-all game-touch-control ${
                   punchCooling
                     ? 'bg-[#2a2e26]/90 border-[#585e50] text-[#9ea695] opacity-65 cursor-not-allowed'
                     : hud.hasDagger
@@ -476,13 +694,13 @@ export function GameHud({
               >
                 {punchCooling ? (
                   <>
-                    <span className="font-mono-tabular text-sm font-extrabold text-[#fde047]">{punchRem}s</span>
-                    <span className="text-[9px] font-bold">Hồi chiêu</span>
+                    <span className="font-mono-tabular text-sm font-extrabold text-[#fde047] pointer-events-none">{punchRem}s</span>
+                    <span className="text-[9px] font-bold pointer-events-none">Hồi chiêu</span>
                   </>
                 ) : (
                   <>
-                    <span className="text-xs font-extrabold tracking-tight">J</span>
-                    <span className="text-[11px] font-bold">{hasAnyBlade ? 'Chém' : 'Đánh'}</span>
+                    <span className="text-xs font-extrabold tracking-tight pointer-events-none">J</span>
+                    <span className="text-[11px] font-bold pointer-events-none">{hasAnyBlade ? 'Chém' : 'Đánh'}</span>
                   </>
                 )}
               </button>
@@ -508,11 +726,12 @@ export function GameHud({
                 tabIndex={-1}
                 data-testid="hud-kick-btn"
                 aria-label={isCooling ? `Đang hồi chiêu ${remSec} giây` : 'Đá / Quất đuôi (K)'}
+                onContextMenu={(e) => e.preventDefault()}
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onKick();
                 }}
-                className={`absolute right-1 bottom-1 w-16 h-16 sm:w-[70px] sm:h-[70px] rounded-full border-2 shadow-[0_4px_10px_rgba(0,0,0,0.45)] flex flex-col items-center justify-center transition-colors ${
+                className={`absolute right-1 bottom-1 w-16 h-16 sm:w-[70px] sm:h-[70px] rounded-full border-2 shadow-[0_4px_10px_rgba(0,0,0,0.45)] flex flex-col items-center justify-center transition-colors game-touch-control ${
                   isCooling
                     ? 'bg-[#2a2e26]/90 border-[#585e50] text-[#9ea695] opacity-65 cursor-not-allowed'
                     : hud.comboWindowActive
@@ -522,15 +741,15 @@ export function GameHud({
               >
                 {isCooling ? (
                   <>
-                    <span className="font-mono-tabular text-sm font-extrabold text-[#fde047]">{remSec}s</span>
-                    <span className="text-[9px] font-bold leading-tight">
+                    <span className="font-mono-tabular text-sm font-extrabold text-[#fde047] pointer-events-none">{remSec}s</span>
+                    <span className="text-[9px] font-bold leading-tight pointer-events-none">
                       {tailSubBadge ?? 'Hồi chiêu'}
                     </span>
                   </>
                 ) : (
                   <>
-                    <span className="text-xs font-extrabold tracking-tight">K×2</span>
-                    <span className="text-[10px] font-bold leading-tight">
+                    <span className="text-xs font-extrabold tracking-tight pointer-events-none">K×2</span>
+                    <span className="text-[10px] font-bold leading-tight pointer-events-none">
                       {hud.comboWindowActive ? 'Quất đuôi!' : 'Đá / Đuôi'}
                     </span>
                   </>

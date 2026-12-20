@@ -767,12 +767,19 @@ export class MeziuGameEngine {
     this.sound.unlock();
   };
 
+  private handleContextMenu = (e: Event): void => {
+    e.preventDefault();
+  };
+
   private bindEvents(): void {
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('pointerdown', this.handleGlobalFirstGesture, { passive: true });
+    window.addEventListener('contextmenu', this.handleContextMenu, { capture: true, passive: false });
     window.addEventListener('blur', this.handleWindowBlur);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    this.canvas.addEventListener('contextmenu', this.handleContextMenu, { passive: false });
+    this.canvas.addEventListener('dragstart', this.handleContextMenu, { passive: false });
 
     if (typeof ResizeObserver !== 'undefined' && this.canvas.parentElement) {
       this.resizeObserver = new ResizeObserver(this.updateCanvasSize);
@@ -8205,8 +8212,11 @@ export class MeziuGameEngine {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('pointerdown', this.handleGlobalFirstGesture);
+    window.removeEventListener('contextmenu', this.handleContextMenu, { capture: true });
     window.removeEventListener('blur', this.handleWindowBlur);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    this.canvas.removeEventListener('contextmenu', this.handleContextMenu);
+    this.canvas.removeEventListener('dragstart', this.handleContextMenu);
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
     } else {

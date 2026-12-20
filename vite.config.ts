@@ -67,7 +67,7 @@ async function generatePortableHtml(rootDir: string, cssText: string): Promise<s
     ${logoXmasHref ? `<link rel="apple-touch-icon" href="${logoXmasHref}" />` : ''}
     <style>${cssText}</style>
   </head>
-  <body data-state="title">
+  <body data-state="title" oncontextmenu="return false;">
     <div id="root"></div>
     <script>${inlineAssetsJs}</script>
     <script>${bundledJs}</script>

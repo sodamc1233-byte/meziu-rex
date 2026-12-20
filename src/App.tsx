@@ -103,13 +103,17 @@ export default function App() {
   }, []);
 
   return (
-    <main className="relative w-screen h-screen overflow-hidden bg-[#1f251e]">
+    <main
+      className="relative w-screen h-screen overflow-hidden bg-[#1f251e] game-touch-control"
+      onContextMenu={(e) => e.preventDefault()}
+    >
       {/* Isolated Canvas Container */}
-      <div className="absolute inset-0">
+      <div className="absolute inset-0 game-touch-control">
         <canvas
           ref={canvasRef}
           data-testid="meziu-canvas"
-          className="block w-full h-full"
+          className="block w-full h-full game-touch-control"
+          onContextMenu={(e) => e.preventDefault()}
         />
       </div>
 

@@ -20,8 +20,45 @@
     font-family: var(--font-body);
     user-select: none;
     -webkit-user-select: none;
+    -moz-user-select: none;
+    -ms-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-user-drag: none;
+    touch-action: none;
+    overscroll-behavior: none;
+  }
+
+  canvas,
+  main,
+  button,
+  [role="group"] {
+    user-select: none;
+    -webkit-user-select: none;
+    -moz-user-select: none;
+    -ms-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-user-drag: none;
     touch-action: none;
   }
+}
+
+.game-touch-control {
+  user-select: none;
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  -ms-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-drag: none;
+  touch-action: none;
+}
+
+.select-all {
+  user-select: all;
+  -webkit-user-select: all;
+  -webkit-touch-callout: default;
 }
 
 .font-display {
